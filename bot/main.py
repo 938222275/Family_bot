@@ -49,11 +49,10 @@ from users.models import FamilyUser
 from bot.services.users import get_or_create_user, is_approved, set_user_access
 from bot.services.congratulations import add_congratulation, get_congratulators
 from bot.services.birthday_notifications import birthday_notification_loop, get_birthday, send_card
-from bot.services import memories
 from bot.services.dates import celebrated_on, celebration_date, today_tashkent, TASHKENT_TZ
 from bot.services.db import db_call
 from bot.keyboards.main import (MENU_BUTTONS, congratulate_keyboard, user_menu, admin_menu, super_admin_menu, group_menu,)
-from bot.keyboards.admin import (super_admin_panel, admin_panel, confirm_add_admin, birthday_admin_panel, cancel_birthday, confirm_delete_birthday, delete_buttons, relation_keyboard, skip_photo, access_button, access_keyboard, memory_keyboard, preview_button, RELATIONS,)
+from bot.keyboards.admin import (super_admin_panel, admin_panel, confirm_add_admin, birthday_admin_panel, cancel_birthday, confirm_delete_birthday, delete_buttons, relation_keyboard, skip_photo, access_button, access_keyboard, preview_button, RELATIONS,)
 
 # ==================================================
 # SETTINGS
@@ -1192,54 +1191,6 @@ async def group_all_birthdays(callback: CallbackQuery):
     await answer_long(callback.message, header, blocks)
 
 # ==================================================
-# MEMORIES (guruhdagi eski rasmlar)
-# ==================================================
-
-@dp.callback_query(F.data.regexp(r"^memory_(next|hide|share)_\d+$"))
-async def memory_callback(callback: CallbackQuery,):
-    if not await is_admin_or_super_admin(callback.from_user.id):
-        await callback.answer("❌ Ruxsat yo‘q.", show_alert=True,)
-        return
-    _, action, photo_id = callback.data.split("_")
-    photo_id = int(photo_id)
-    now = datetime.now(TASHKENT_TZ)
-
-    if action == "share":
-        photo = await memories.get_photo(photo_id)
-        if not photo:
-            await callback.answer("❌ Rasm topilmadi.", show_alert=True,)
-            return
-        await callback.answer()
-        await callback.message.edit_reply_markup(reply_markup=None)  # ikki marta bosilmasin
-        await memories.mark_shared(photo_id, now)
-        await memories.send_memory(bot, int(GROUP_CHAT_ID), photo, now)
-        await callback.message.answer("✅ Xotira guruhga yuborildi.")
-        return
-
-    if action == "hide":
-        await memories.hide_photo(photo_id)
-        await callback.message.delete()
-    photo = await memories.pick_photo(now, exclude_id=photo_id)
-    if not photo:
-        total, old = await memories.photo_stats(now)
-        await callback.message.answer(
-            "📸 Hozircha ko‘rsatadigan boshqa xotira yo‘q.\n\n"
-            f"Yig‘ilgan rasmlar: {total}, shundan 30 kundan eskisi: {old}.")
-        await callback.answer()
-        return
-    await callback.answer("🙈 Bu rasm boshqa chiqmaydi" if action == "hide" else None)
-    await memories.send_memory(bot, callback.message.chat.id, photo, now, memory_keyboard(photo.id))
-
-
-@dp.message(F.photo, F.chat.id.cast(str) == GROUP_CHAT_ID)
-async def collect_group_photo(message: Message,):
-    if message.from_user and message.from_user.is_bot:
-        return
-    author = message.from_user.full_name if message.from_user else ""
-    await memories.save_group_photo(
-        message.message_id, message.photo[-1].file_id, author, message.caption or "", message.date)
-
-# ==================================================
 # MAIN
 # ==================================================
 
@@ -1249,9 +1200,7 @@ async def main():
     print("🤖 Bot ishga tushmoqda...")
     print("🎂 Birthday scheduler ishga tushmoqda...")
     print("==================================")
-    if not (await bot.me()).can_read_all_group_messages:
-        print("⚠️ Privacy mode yoqiq: bot guruhda admin bo'lmasa, yangi rasmlarni ko'rmaydi.")
-    scheduler_task = asyncio.gather(birthday_notification_loop(bot), memories.memory_loop(bot))
+    scheduler_task = asyncio.create_task(birthday_notification_loop(bot))
     try:
         await dp.start_polling(bot)
     finally:

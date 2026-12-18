@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Birthday, Congratulation, GroupPhoto
+from .models import Birthday, Congratulation
 
 @admin.register(Birthday)
 class BirthdayAdmin(admin.ModelAdmin):
@@ -12,10 +12,3 @@ class BirthdayAdmin(admin.ModelAdmin):
 class CongratulationAdmin(admin.ModelAdmin):
     list_display = ('full_name', 'birthday', 'year', 'created_at')
     list_filter = ('year',)
-
-
-@admin.register(GroupPhoto)
-class GroupPhotoAdmin(admin.ModelAdmin):
-    list_display = ('id', 'author', 'taken_at', 'last_shared_at', 'is_hidden')
-    list_filter = ('is_hidden', 'author')
-    list_editable = ('is_hidden',)

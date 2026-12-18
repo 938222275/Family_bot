@@ -30,21 +30,3 @@ class Congratulation(models.Model):
 
     def __str__(self):
         return f"{self.full_name} → {self.birthday.full_name} ({self.year})"
-
-
-class GroupPhoto(models.Model):
-    """Oila guruhiga tashlangan rasm: vaqti-vaqti bilan "Xotira" bo'lib qaytadi."""
-
-    message_id = models.BigIntegerField(unique=True)
-    # Bot o'zi ko'rgan rasmda file_id, eksportdan olinganida esa image bo'ladi
-    file_id = models.CharField(max_length=255, blank=True)
-    image = models.ImageField(upload_to="memories/", blank=True)
-    sha256 = models.CharField(max_length=64, blank=True, db_index=True)
-    author = models.CharField(max_length=150, blank=True)
-    caption = models.TextField(blank=True)
-    taken_at = models.DateTimeField()
-    last_shared_at = models.DateTimeField(null=True, blank=True)
-    is_hidden = models.BooleanField(default=False)
-
-    def __str__(self):
-        return f"{self.author} - {self.taken_at:%d.%m.%Y}"

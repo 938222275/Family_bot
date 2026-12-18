@@ -14,5 +14,3 @@ staticfiles/
 *.log
 
 .git/
-# Telegram eksporti (oilaviy rasmlar)
-ChatExport*/
