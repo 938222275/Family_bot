@@ -189,7 +189,11 @@ def delete_buttons(birthdays):
                     callback_data=f"preview_{birthday['id']}",
                 ),
                 InlineKeyboardButton(
-                    text="🗑 O‘chirish",
+                    text="🖼 Rasm",
+                    callback_data=f"photo_{birthday['id']}",
+                ),
+                InlineKeyboardButton(
+                    text="🗑",
                     callback_data=f"ask_delete_birthday_{birthday['id']}",
                 ),
             ]

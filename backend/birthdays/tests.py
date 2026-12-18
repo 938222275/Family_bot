@@ -117,4 +117,20 @@ class ProfileTests(TestCase):
         self.assertEqual(await profiles.link_birthday(first.id, two.id), (1, "Vali"))
         self.assertEqual((await profiles.get_my_birthday(1))["full_name"], "Vali")
         self.assertEqual([b["full_name"] for b in await profiles.get_unlinked()], ["Ali"])
-        self.assertIsNone(await profiles.change_my_photo(2, b"x"))
+        self.assertIsNone(await profiles.change_photo(2, two.id, b"x"))
+
+    async def test_parent_manages_only_own_child(self):
+        year = date.today().year
+        parent = await FamilyUser.objects.acreate(telegram_id=1, full_name="Ota")
+        await FamilyUser.objects.acreate(telegram_id=2, full_name="Begona")
+        await FamilyUser.objects.acreate(telegram_id=3, full_name="Admin", role="ADMIN")
+        child = await Birthday.objects.acreate(full_name="Bola", birth_date=date(year - 5, 1, 1))
+        adult = await Birthday.objects.acreate(full_name="Katta", birth_date=date(year - 40, 1, 1))
+        self.assertIsNone(await profiles.link_child(parent.id, adult.id))
+        self.assertEqual(await profiles.link_child(parent.id, child.id), (1, "Bola"))
+        for telegram_id, birthday, allowed in (
+            (1, child, True), (1, adult, False), (2, child, False), (3, child, True), (3, adult, True),
+        ):
+            self.assertEqual(bool(await profiles.get_editable(telegram_id, birthday.id)), allowed)
+        self.assertEqual(await profiles.get_available_children(1), [])
+        self.assertEqual(len(await profiles.get_available_children(2)), 1)

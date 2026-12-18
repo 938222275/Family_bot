@@ -1,4 +1,4 @@
-"""Shaxsiy profil: tug'ilgan kunini topish va tabrik rasmini almashtirish."""
+"""Shaxsiy profil: o'zini yoki farzandini topish va tabrik rasmini almashtirish."""
 
 import logging
 from html import escape
@@ -50,9 +50,17 @@ async def send_profile(message: Message):
         )
     else:
         text += "\nTabrik rasmingizni o‘zingiz tanlash uchun avval ro‘yxatdan o‘zingizni toping 👇"
+    children = await profiles.get_my_children(user.telegram_id)
+    if children:
+        text += "\n\n👶 Farzandlarim: " + ", ".join(f"<b>{escape(c['full_name'])}</b>" for c in children)
     # Guruhda tugmalar chiqmaydi: rasm faqat shaxsiy chatda almashtiriladi
-    keyboard = profile_keyboard(bool(birthday)) if message.chat.type == "private" else None
+    keyboard = profile_keyboard(bool(birthday), children) if message.chat.type == "private" else None
     await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+async def keyboard_for(telegram_id):
+    return profile_keyboard(
+        bool(await profiles.get_my_birthday(telegram_id)), await profiles.get_my_children(telegram_id))
 
 
 @router.message(F.text == "👤 Mening profilim")
@@ -63,14 +71,19 @@ async def my_profile(message: Message):
 # LINK
 # ==================================================
 
-@router.callback_query(F.data.regexp(r"^link_list_\d+$"))
+@router.callback_query(F.data.regexp(r"^(link|kid)_list_\d+$"))
 async def link_list(callback: CallbackQuery):
-    birthdays = await profiles.get_unlinked()
+    kind, _, page = callback.data.split("_")
+    if kind == "kid":
+        birthdays = await profiles.get_available_children(callback.from_user.id)
+        text = "🔎 <b>Farzandingizni tanlang:</b>"
+    else:
+        birthdays = await profiles.get_unlinked()
+        text = "🔎 <b>Ro‘yxatdan o‘zingizni tanlang:</b>"
     if not birthdays:
-        await callback.answer("Ro‘yxatda bo‘sh ism qolmagan. Adminga yozing.", show_alert=True)
+        await callback.answer("Ro‘yxatda mos ism topilmadi. Adminga yozing.", show_alert=True)
         return
-    keyboard = link_list_keyboard(birthdays, int(callback.data.split("_")[-1]))
-    text = "🔎 <b>Ro‘yxatdan o‘zingizni tanlang:</b>"
+    keyboard = link_list_keyboard(birthdays, int(page), kind)
     await callback.answer()
     if (callback.message.text or "").startswith("🔎"):
         await callback.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
@@ -78,30 +91,36 @@ async def link_list(callback: CallbackQuery):
         await callback.message.answer(text, reply_markup=keyboard, parse_mode="HTML")
 
 
-@router.callback_query(F.data.regexp(r"^link_pick_\d+$"))
+@router.callback_query(F.data.regexp(r"^(link|kid)_pick_\d+$"))
 async def link_pick(callback: CallbackQuery, bot: Bot):
-    telegram_id, birthday_id = callback.from_user.id, int(callback.data.split("_")[-1])
-    request = await profiles.get_link_request(telegram_id, birthday_id)
+    kind, _, birthday_id = callback.data.split("_")
+    telegram_id, birthday_id, is_kid = callback.from_user.id, int(birthday_id), kind == "kid"
+    find = profiles.get_child_request if is_kid else profiles.get_link_request
+    request = await find(telegram_id, birthday_id)
     if not request:
         await callback.answer("❌ Bu ism band yoki o‘chirilgan.", show_alert=True)
         return
     user_id, user_name, birthday_name = request
 
     if telegram_id == super_admin_id():
-        await profiles.link_birthday(user_id, birthday_id)
+        await (profiles.link_child if is_kid else profiles.link_birthday)(user_id, birthday_id)
         await callback.answer()
         await callback.message.edit_text(
-            f"✅ Siz — <b>{escape(birthday_name)}</b>. Endi rasmingizni tanlang:",
-            reply_markup=profile_keyboard(True), parse_mode="HTML")
+            f"✅ {'Farzandingiz' if is_kid else 'Siz'} — <b>{escape(birthday_name)}</b>. Endi rasmni tanlang:",
+            reply_markup=await keyboard_for(telegram_id), parse_mode="HTML")
         return
+    who = f"<a href=\"tg://user?id={telegram_id}\">{escape(user_name)}</a>"
+    name = f"<b>{escape(birthday_name)}</b>"
+    question = (
+        f"👶 <b>BU UNING FARZANDIMI?</b>\n\n{who} ro‘yxatdagi {name} uning farzandi ekanini aytdi."
+        if is_kid else
+        f"🔗 <b>BU O‘SHA ODAMMI?</b>\n\n{who} o‘zini ro‘yxatdagi {name} deb ko‘rsatdi."
+    )
     try:
         await bot.send_message(
             super_admin_id(),
-            "🔗 <b>BU O‘SHA ODAMMI?</b>\n\n"
-            f"👤 <a href=\"tg://user?id={telegram_id}\">{escape(user_name)}</a> o‘zini ro‘yxatdagi "
-            f"<b>{escape(birthday_name)}</b> deb ko‘rsatdi.\n\n"
-            "Tasdiqlasangiz, u o‘z tabrik rasmini almashtira oladi.",
-            reply_markup=link_request_keyboard(user_id, birthday_id), parse_mode="HTML")
+            f"{question}\n\nTasdiqlasangiz, u {name} uchun tabrik rasmini almashtira oladi.",
+            reply_markup=link_request_keyboard(user_id, birthday_id, kind), parse_mode="HTML")
     except TelegramAPIError as e:
         print(f"⚠️ Tasdiq so‘rovi yuborilmadi: {e}")
         await callback.answer("❌ Adminga xabar yuborilmadi. Keyinroq urinib ko‘ring.", show_alert=True)
@@ -110,27 +129,28 @@ async def link_pick(callback: CallbackQuery, bot: Bot):
     await callback.message.edit_text("⏳ So‘rov adminga yuborildi. Tasdiqlangach, sizga xabar keladi.")
 
 
-@router.callback_query(F.data.regexp(r"^link_(yes|no)_\d+_\d+$"))
+@router.callback_query(F.data.regexp(r"^(link|kid)_(yes|no)_\d+_\d+$"))
 async def link_decide(callback: CallbackQuery, bot: Bot):
     if callback.from_user.id != super_admin_id():
         await callback.answer("❌ Faqat SUPER ADMIN.", show_alert=True)
         return
-    _, answer, user_id, birthday_id = callback.data.split("_")
+    kind, answer, user_id, birthday_id = callback.data.split("_")
     await callback.answer()
     if answer == "yes":
-        result = await profiles.link_birthday(int(user_id), int(birthday_id))
+        link = profiles.link_child if kind == "kid" else profiles.link_birthday
+        result = await link(int(user_id), int(birthday_id))
         if not result:
             await callback.message.edit_text("❌ Bog‘lab bo‘lmadi: bu ism allaqachon band yoki o‘chirilgan.")
             return
         telegram_id, name = result
         await callback.message.edit_text(f"✅ <b>{escape(name)}</b> tasdiqlandi.", parse_mode="HTML")
-        text, keyboard = "✅ Admin tasdiqladi! Endi tabrik rasmingizni o‘zingiz tanlaysiz:", profile_keyboard(True)
+        text = f"✅ Admin tasdiqladi! Endi {name} uchun tabrik rasmini o‘zingiz tanlaysiz:"
     else:
         telegram_id = await profiles.get_telegram_id(int(user_id))
         await callback.message.edit_text("❌ So‘rov rad etildi.")
-        text, keyboard = "❌ Admin so‘rovni tasdiqlamadi. Ismni to‘g‘ri tanlaganingizni tekshiring.", profile_keyboard(False)
+        text = "❌ Admin so‘rovni tasdiqlamadi. Ismni to‘g‘ri tanlaganingizni tekshiring."
     try:
-        await bot.send_message(telegram_id, text, reply_markup=keyboard)
+        await bot.send_message(telegram_id, text, reply_markup=await keyboard_for(telegram_id))
     except TelegramAPIError as e:
         print(f"⚠️ Foydalanuvchiga xabar yuborilmadi: {e}")
 
@@ -142,26 +162,36 @@ async def send_my_card(bot, chat_id, birthday):
     await send_card(bot, chat_id, birthday, next_birthday(birthday["birth_date"]).year)
 
 
-@router.callback_query(F.data == "my_preview")
-async def my_preview(callback: CallbackQuery, bot: Bot):
-    birthday = await profiles.get_my_birthday(callback.from_user.id)
+async def find_birthday(callback):
+    """my_* - odamning o'zi; photo_5, show_5 - farzandi yoki (adminga) istalgan odam."""
+    last = callback.data.split("_")[-1]
+    if last.isdigit():
+        return await profiles.get_editable(callback.from_user.id, int(last))
+    return await profiles.get_my_birthday(callback.from_user.id)
+
+
+@router.callback_query(F.data.regexp(r"^(my_preview|show_\d+)$"))
+async def show_card(callback: CallbackQuery, bot: Bot):
+    birthday = await find_birthday(callback)
     if not birthday:
-        await callback.answer("❌ Avval ro‘yxatdan o‘zingizni toping.", show_alert=True)
+        await callback.answer("❌ Ruxsat yo‘q yoki ro‘yxatdan topilmadi.", show_alert=True)
         return
     await callback.answer("🎬 Tabrik tayyorlanmoqda...")
     await send_my_card(bot, callback.message.chat.id, birthday)
 
 
-@router.callback_query(F.data == "my_photo")
-async def my_photo(callback: CallbackQuery, state: FSMContext):
-    if not await profiles.get_my_birthday(callback.from_user.id):
-        await callback.answer("❌ Avval ro‘yxatdan o‘zingizni toping.", show_alert=True)
+@router.callback_query(F.data.regexp(r"^(my_photo|photo_\d+)$"))
+async def ask_photo(callback: CallbackQuery, state: FSMContext):
+    birthday = await find_birthday(callback)
+    if not birthday:
+        await callback.answer("❌ Ruxsat yo‘q yoki ro‘yxatdan topilmadi.", show_alert=True)
         return
     await state.set_state(MyPhotoState.waiting_photo)
+    await state.update_data(birthday_id=birthday["id"])
     await callback.answer()
     await callback.message.answer(
-        "🖼 <b>O‘zingizga yoqqan rasmni yuboring</b>\n\n"
-        "Yuzingiz aniq ko‘ringani yaxshi: rasm doira ichiga joylanadi.",
+        f"🖼 <b>{escape(birthday['full_name'])}</b> uchun yangi rasm yuboring\n\n"
+        "Yuzi aniq ko‘ringani yaxshi: rasm doira ichiga joylanadi.",
         reply_markup=cancel_my_photo(), parse_mode="HTML")
 
 
@@ -174,25 +204,29 @@ async def cancel_photo(callback: CallbackQuery, state: FSMContext):
 
 @router.message(MyPhotoState.waiting_photo, F.photo)
 async def save_my_photo(message: Message, state: FSMContext, bot: Bot):
+    birthday_id = (await state.get_data()).get("birthday_id")
     await state.clear()  # albom yuborilsa, faqat birinchi rasm olinadi
     try:
         data = BytesIO()
         await bot.download(message.photo[-1], destination=data)
-        birthday = await profiles.change_my_photo(message.from_user.id, data.getvalue())
+        birthday = await profiles.change_photo(message.from_user.id, birthday_id, data.getvalue())
     except Exception:
         logging.exception("Profil rasmini saqlash xatosi")
         await state.set_state(MyPhotoState.waiting_photo)
+        await state.update_data(birthday_id=birthday_id)
         await message.answer("❌ Rasm saqlanmadi. Qayta yuboring.", reply_markup=cancel_my_photo())
         return
     if not birthday:
-        await message.answer("❌ Tug‘ilgan kuningiz ro‘yxatdan topilmadi. Adminga yozing.")
+        await message.answer("❌ Bu ism ro‘yxatdan topilmadi. Adminga yozing.")
         return
-    await message.answer("✅ Rasm saqlandi! Tabrigingiz mana shunday chiqadi 👇")
+    await message.answer("✅ Rasm saqlandi! Tabrik mana shunday chiqadi 👇")
     await send_my_card(bot, message.chat.id, birthday)
     if message.from_user.id != super_admin_id():
         try:
             await bot.send_message(
-                super_admin_id(), f"🖼 <b>{escape(birthday['full_name'])}</b> tabrik rasmini almashtirdi.",
+                super_admin_id(), 
+                f"🖼 {escape(message.from_user.full_name)} <b>{escape(birthday['full_name'])}</b> "
+                "uchun tabrik rasmini almashtirdi.",
                 reply_markup=preview_button(birthday["id"]), parse_mode="HTML")
         except TelegramAPIError as e:
             print(f"⚠️ Super adminga xabar yuborilmadi: {e}")
