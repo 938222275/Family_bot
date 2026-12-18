@@ -68,7 +68,9 @@ class NotificationTests(TestCase):
         await self.run_at(2026, 12, 31, 20, 0)
         await self.run_at(2026, 12, 31, 20, 1)
         self.assertEqual(self.bot.send_message.await_count, 1)
-        self.assertIn("ERTAGA", self.bot.send_message.await_args.kwargs["text"])
+        text = self.bot.send_message.await_args.kwargs["text"]
+        self.assertIn("ERTAGA", text)
+        self.assertIn("37 yosh", text)
 
     async def test_falls_back_to_text_without_animation(self):
         await self.add(date(1990, 5, 10))
@@ -90,7 +92,7 @@ class NotificationTests(TestCase):
                 )
                 self.assertNotIn("<<", text)
                 self.assertNotIn("Akam", text)
-                self.assertEqual("yosh</b> muborak" in text, birth_year == 2020)
+                self.assertIn(f"<b>{2027 - birth_year} yosh</b> muborak", text)
 
     def test_celebration_date(self):
         self.assertEqual(celebration_date(date(2000, 2, 29), 2027), date(2027, 2, 28))

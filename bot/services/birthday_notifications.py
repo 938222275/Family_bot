@@ -10,7 +10,7 @@ from bot.keyboards.main import congratulate_keyboard
 from bot.services.card import render_card
 from bot.services.dates import TASHKENT_TZ, celebrated_on
 from bot.services.db import db_call
-from bot.services.greetings import child_age, greeting_text, reminder_text
+from bot.services.greetings import greeting_text, reminder_text, turning_age
 
 DEFAULT_GREETING_TIME = "06:00"
 DEFAULT_REMINDER_TIME = "20:00"
@@ -65,7 +65,7 @@ async def send_card(bot, chat_id, birthday, year, keyboard=None):
     video = None
     try:
         video = await asyncio.to_thread(
-            render_card, birthday["full_name"], birthday["photo"], child_age(birthday, year), birthday["id"] + year,
+            render_card, birthday["full_name"], birthday["photo"], turning_age(birthday, year), birthday["id"] + year,
         )
     except Exception as e:
         print(f"⚠️ Animatsiya tayyorlanmadi: {e}")
@@ -97,7 +97,7 @@ async def send_greeting(bot, chat_id, birthday, year):
 
 
 async def send_reminder(bot, chat_id, birthday, year):
-    await bot.send_message(chat_id=chat_id, text=reminder_text(birthday), parse_mode="HTML")
+    await bot.send_message(chat_id=chat_id, text=reminder_text(birthday, year), parse_mode="HTML")
 
 
 async def send_pending(bot, chat_id, day, year_field, send):

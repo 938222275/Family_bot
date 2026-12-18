@@ -47,19 +47,18 @@ CHILD_WISHES = [
 ]
 
 
-def child_age(birthday, year):
-    """Bolaning yoshi. Kattalar uchun None: ularning yoshini guruhda aytmaymiz."""
+def turning_age(birthday, year):
+    """Shu yilgi tug'ilgan kunda to'ladigan yosh (hali 1 ga to'lmagan bo'lsa None)."""
     age = year - birthday["birth_date"].year
-    return age if 0 < age < 18 else None
+    return age if age > 0 else None
 
 
 def greeting_text(birthday, year):
-    age = child_age(birthday, year)
-    is_child = age is not None
-    wishes = CHILD_WISHES if is_child else ADULT_WISHES
+    age = turning_age(birthday, year)
+    wishes = CHILD_WISHES if age and age < 18 else ADULT_WISHES
     # Har yili va har bir odamga boshqa tilak tushadi
     wish = wishes[(birthday["id"] + year) % len(wishes)]
-    age_line = f"🎈 <b>{age} yosh</b> muborak!\n" if is_child else ""
+    age_line = f"🎈 <b>{age} yosh</b> muborak!\n" if age else ""
 
     return (
         "🎉 <b>TUG‘ILGAN KUNINGIZ MUBORAK!</b> 🎉\n\n"
@@ -70,9 +69,12 @@ def greeting_text(birthday, year):
     )
 
 
-def reminder_text(birthday):
+def reminder_text(birthday, year):
+    age = turning_age(birthday, year)
+    age_line = f"🎈 <b>{age} yosh</b>ga to‘ladi.\n" if age else ""
     return (
         "🔔 <b>ERTAGA TUG‘ILGAN KUN!</b>\n\n"
-        f"🎂 Ertaga <b>{escape(birthday['full_name'])}</b>ning tug‘ilgan kuni.\n\n"
+        f"🎂 Ertaga <b>{escape(birthday['full_name'])}</b>ning tug‘ilgan kuni.\n"
+        f"{age_line}\n"
         "🎁 Sovg‘a va iliq tilaklaringizni tayyorlab qo‘ying! ❤️"
     )
