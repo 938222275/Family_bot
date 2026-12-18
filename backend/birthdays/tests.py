@@ -21,6 +21,10 @@ class NotificationTests(TestCase):
         renderer = patch.object(notifications, "render_card", return_value=b"mp4")
         self.render = renderer.start()
         self.addCleanup(renderer.stop)
+        # TestCase tranzaksiya ichida ishlaydi, u yerda ulanishni yopib bo'lmaydi
+        closer = patch("bot.services.db.close_old_connections")
+        closer.start()
+        self.addCleanup(closer.stop)
 
     async def run_at(self, *moment):
         now = datetime(*moment, tzinfo=TASHKENT_TZ)
