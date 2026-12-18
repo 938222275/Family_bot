@@ -11,6 +11,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-WORKDIR /app/backend
-
-CMD ["sh", "-c", "python manage.py migrate && python -u -m bot.main"]
+CMD ["sh", "-c", "python backend/manage.py migrate --noinput && exec python -u -m bot.main"]

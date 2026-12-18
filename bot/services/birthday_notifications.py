@@ -1,229 +1,126 @@
-import os
 import asyncio
-from datetime import datetime, date, timedelta
-from zoneinfo import ZoneInfo
-from asgiref.sync import sync_to_async
-from dotenv import load_dotenv
+import os
+from datetime import datetime, time, timedelta
+
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import FSInputFile
+
 from birthdays.models import Birthday
+from bot.services.dates import TASHKENT_TZ, celebrated_on
+from bot.services.db import db_call
+from bot.services.greetings import greeting_text, reminder_text
+
+DEFAULT_GREETING_TIME = "06:00"
+DEFAULT_REMINDER_TIME = "20:00"
+CHECK_INTERVAL = 20
+RETRY_INTERVAL = 300
+
+# Xabar ketib, bazaga yozishda xato bo'lsa, qayta yuborilmasligi uchun
+_sent = set()
 
 # ==========================================
-# ENV
+# DATABASE
 # ==========================================
 
-load_dotenv()
-GROUP_CHAT_ID = os.getenv("GROUP_CHAT_ID")
-GREETING_TIME = os.getenv("GREETING_TIME", "09:00")
-REMINDER_TIME = os.getenv("REMINDER_TIME", "20:00")
-TASHKENT_TZ = ZoneInfo("Asia/Tashkent")
+@db_call
+def get_pending(day, year_field):
+    """Shu kuni nishonlanadigan va hali xabar yuborilmagan tug'ilgan kunlar."""
+    birthdays = Birthday.objects.filter(celebrated_on(day), is_active=True).order_by("id")
+    return [
+        {
+            "id": birthday.id,
+            "full_name": birthday.full_name,
+            "birth_date": birthday.birth_date,
+            "photo": birthday.photo.path if birthday.photo else None,
+        }
+        for birthday in birthdays
+        if getattr(birthday, year_field) != day.year
+    ]
+
+
+@db_call
+def mark_sent(birthday_id, year_field, year):
+    Birthday.objects.filter(id=birthday_id).update(**{year_field: year})
 
 # ==========================================
-# TODAY BIRTHDAYS
+# SEND
 # ==========================================
 
-@sync_to_async
-def get_today_birthdays_for_greeting():
-
-    today = datetime.now(TASHKENT_TZ).date()
-    birthdays = Birthday.objects.filter(is_active=True, birth_date__month=today.month, birth_date__day=today.day,)
-    result = []
-    for birthday in birthdays:
-        if birthday.last_greeting_year == today.year:
-            continue
-        result.append(
-            {
-                "id": birthday.id,
-                "full_name": birthday.full_name,
-                "relation": birthday.relation,
-                "photo": (
-                    birthday.photo.path
-                    if birthday.photo
-                    else None
-                ),
-            }
-        )
-    return result
-
-# ==========================================
-# TOMORROW BIRTHDAYS
-# ==========================================
-
-@sync_to_async
-def get_tomorrow_birthdays():
-    today = datetime.now(TASHKENT_TZ).date()
-    tomorrow = today + timedelta(days=1)
-    birthdays = Birthday.objects.filter(is_active=True, birth_date__month=tomorrow.month, birth_date__day=tomorrow.day,)
-    result = []
-    for birthday in birthdays:
-        if birthday.last_reminder_year == tomorrow.year:
-            continue
-        result.append(
-            {
-                "id": birthday.id,
-                "full_name": birthday.full_name,
-                "relation": birthday.relation,
-            }
-        )
-    return result
-
-
-# ==========================================
-# MARK GREETING
-# ==========================================
-
-@sync_to_async
-def mark_greeting_sent(birthday_id):
-    today = datetime.now(TASHKENT_TZ).date()
-    birthday = Birthday.objects.get(id=birthday_id)
-    birthday.last_greeting_year = (today.year)
-    birthday.save(update_fields=["last_greeting_year"])
-
-
-# ==========================================
-# MARK REMINDER
-# ==========================================
-
-@sync_to_async
-def mark_reminder_sent(birthday_id):
-    today = datetime.now(TASHKENT_TZ).date()
-    tomorrow = today + timedelta(days=1)
-    birthday = Birthday.objects.get(id=birthday_id)
-    birthday.last_reminder_year = (tomorrow.year)
-    birthday.save(update_fields=["last_reminder_year"])
-
-# ==========================================
-# SEND TODAY GREETINGS
-# ==========================================
-
-async def send_today_greetings(bot):
-    if not GROUP_CHAT_ID:
-        print("⚠️ GROUP_CHAT_ID kiritilmagan.")
-        return
-    try:
-        chat_id = int(GROUP_CHAT_ID)
-    except ValueError:
-        print("❌ GROUP_CHAT_ID noto‘g‘ri.")
-        return
-    birthdays = (await get_today_birthdays_for_greeting())
-    if not birthdays:
-        print("🎂 Bugun tug‘ilgan kun yo‘q.")
-        return
-    for birthday in birthdays:
-        text = (
-            "🎉🎂 <b>TUG‘ILGAN KUN!</b> 🎂🎉\n\n"
-            f"🥳 Bugun "
-            f"<b>{birthday['full_name']}</b>"
-            "ning tug‘ilgan kuni!\n\n"
-            f"👨‍👩‍👦 "
-            f"{birthday['relation']}\n\n"
-            "💐 Tug‘ilgan kuningiz muborak "
-            "bo‘lsin!\n"
-            "🎁 Uzoq umr, sog‘lik, baxt va "
-            "oilaviy xotirjamlik tilaymiz! ❤️"
-        )
+async def send_greeting(bot, chat_id, birthday, year):
+    text = greeting_text(birthday, year)
+    if birthday["photo"] and os.path.exists(birthday["photo"]):
         try:
-            if (birthday["photo"] and os.path.exists(birthday["photo"])):
-                from aiogram.types import FSInputFile
-                photo = FSInputFile(birthday["photo"])
-                await bot.send_photo(chat_id=chat_id, photo=photo, caption=text, parse_mode="HTML",)
-            else:
-                await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML",)
-            await mark_greeting_sent(birthday["id"])
-            print("✅ Tabrik yuborildi: " f"{birthday['full_name']}")
-        except Exception as e:
-            print("❌ Tabrik yuborishda xato: " f"{e}")
+            await bot.send_photo(chat_id=chat_id, photo=FSInputFile(birthday["photo"]), caption=text, parse_mode="HTML")
+            return
+        except TelegramBadRequest as e:
+            print(f"⚠️ Rasm yuborilmadi, matn yuboriladi: {e}")
+    await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
 
-# ==========================================
-# SEND TOMORROW REMINDERS
-# ==========================================
 
-async def send_tomorrow_reminders(bot):
-    if not GROUP_CHAT_ID:
-        print("⚠️ GROUP_CHAT_ID kiritilmagan.")
-        return
-    try:
-        chat_id = int(GROUP_CHAT_ID)
-    except ValueError:
-        print("❌ GROUP_CHAT_ID noto‘g‘ri.")
-        return
-    birthdays = (await get_tomorrow_birthdays())
-    if not birthdays:
-        print("🔔 Ertaga tug‘ilgan kun yo‘q.")
-        return
-    for birthday in birthdays:
-        text = (
-            "🔔 <b>ERTAGA TUG‘ILGAN KUN!</b>\n\n"
-            f"🎂 Ertaga "
-            f"<b>{birthday['full_name']}</b>"
-            "ning tug‘ilgan kuni!\n\n"
-            f"👨‍👩‍👦 "
-            f"{birthday['relation']}\n\n"
-            "🎁 Tabriklashni unutmang! ❤️"
-        )
+async def send_reminder(bot, chat_id, birthday, year):
+    await bot.send_message(chat_id=chat_id, text=reminder_text(birthday), parse_mode="HTML")
+
+
+async def send_pending(bot, chat_id, day, year_field, send):
+    """Kutilayotgan xabarlarni yuboradi. Hammasi muvaffaqiyatli bo'lsa True."""
+    ok = True
+    for birthday in await get_pending(day, year_field):
+        key = (year_field, birthday["id"], day.year)
         try:
-            await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML",)
-            await mark_reminder_sent(birthday["id"])
-            print("🔔 Eslatma yuborildi: " f"{birthday['full_name']}")
+            if key not in _sent:
+                await send(bot, chat_id, birthday, day.year)
+                _sent.add(key)
+            await mark_sent(birthday["id"], year_field, day.year)
+            print(f"✅ Xabar yuborildi: {birthday['full_name']}")
         except Exception as e:
-            print("❌ Eslatma yuborishda xato: " f"{e}")
+            ok = False
+            print(f"❌ Xabar yuborishda xato ({birthday['full_name']}): {e}")
+    return ok
 
+
+async def run_due(bot, chat_id, now, greeting_time, reminder_time):
+    """Vaqti kelgan xabarlarni yuboradi.
+
+    Aniq daqiqa emas, "vaqti o'tdimi" tekshiriladi: bot 06:00 da o'chiq bo'lsa
+    ham, yonganda shu kungi tabrikni yuboradi. Takrorlanishdan bazadagi
+    last_greeting_year / last_reminder_year himoya qiladi.
+    """
+    ok = True
+    if now.time() >= greeting_time:
+        ok = await send_pending(bot, chat_id, now.date(), "last_greeting_year", send_greeting)
+    if now.time() >= reminder_time:
+        tomorrow = now.date() + timedelta(days=1)
+        ok = await send_pending(bot, chat_id, tomorrow, "last_reminder_year", send_reminder) and ok
+    return ok
 
 # ==========================================
-# CHECK TIME
+# SCHEDULER
 # ==========================================
 
-def is_time(current_time, target_time):
-    return (current_time.hour == target_time.hour and current_time.minute == target_time.minute)
-
-# ==========================================
-# PARSE TIME
-# ==========================================
-
-def parse_time(value,  default):
+def parse_time(value, default):
     try:
         hour, minute = map(int, value.split(":"))
-        return hour, minute
-    except Exception:
-        print(f"⚠️ Vaqt noto‘g‘ri: {value}")
-        print(f"ℹ️ Default vaqt ishlatiladi: " f"{default}")
+        return time(hour, minute)
+    except ValueError:
+        print(f"⚠️ Vaqt noto‘g‘ri: {value!r}. Default ishlatiladi: {default}")
         return parse_time(default, default)
 
-# ==========================================
-# MAIN SCHEDULER
-# ==========================================
 
 async def birthday_notification_loop(bot):
-    greeting_hour, greeting_minute = (parse_time(GREETING_TIME,"09:00"))
-    reminder_hour, reminder_minute = (parse_time( REMINDER_TIME,"20:00"))
-    print("🎂 Birthday scheduler ishlayapti...")
-    print(f"🎉 Tabrik vaqti: " f"{greeting_hour:02d}:{greeting_minute:02d}")
-    print(f"🔔 Eslatma vaqti: " f"{reminder_hour:02d}:{reminder_minute:02d}")
-    print("🇺🇿 Timezone: Asia/Tashkent")
-    last_greeting_date = None
-    last_reminder_date = None
+    try:
+        chat_id = int(os.getenv("GROUP_CHAT_ID", ""))
+    except ValueError:
+        print("❌ GROUP_CHAT_ID kiritilmagan yoki noto‘g‘ri. Tabriklar yuborilmaydi.")
+        return
+
+    greeting_time = parse_time(os.getenv("GREETING_TIME", DEFAULT_GREETING_TIME), DEFAULT_GREETING_TIME)
+    reminder_time = parse_time(os.getenv("REMINDER_TIME", DEFAULT_REMINDER_TIME), DEFAULT_REMINDER_TIME)
+    print(f"🎉 Tabrik vaqti: {greeting_time:%H:%M}, 🔔 eslatma vaqti: {reminder_time:%H:%M} (Asia/Tashkent)")
+
     while True:
         try:
-            now = datetime.now(TASHKENT_TZ)
-            today = now.date()
-            current_hour = now.hour
-            current_minute = now.minute
-
-            # ==================================
-            # TODAY GREETING
-            # ==================================
-
-            if (current_hour == greeting_hour and current_minute == greeting_minute and last_greeting_date != today):
-                print(f"🎉 {now.strftime('%d.%m.%Y %H:%M')} — bugungi tabriklar yuborilmoqda...")
-                await send_today_greetings(bot)
-                last_greeting_date = today
-
-            # ==================================
-            # TOMORROW REMINDER
-            # ==================================
-
-            if (current_hour == reminder_hour and current_minute == reminder_minute and last_reminder_date != today):
-                print(f"🔔 {now.strftime('%d.%m.%Y %H:%M')} — ertangi eslatmalar yuborilmoqda...")
-                await send_tomorrow_reminders(bot)
-                last_reminder_date = today
+            ok = await run_due(bot, chat_id, datetime.now(TASHKENT_TZ), greeting_time, reminder_time)
         except Exception as e:
+            ok = False
             print("❌ Scheduler xatosi:", e)
-        await asyncio.sleep(20)
+        await asyncio.sleep(CHECK_INTERVAL if ok else RETRY_INTERVAL)

@@ -1,3 +1,79 @@
+import sys
+from datetime import date, datetime, time
+from pathlib import Path
+from unittest.mock import AsyncMock
+
 from django.test import TestCase
 
-# Create your tests here.
+# "bot" paketi backend papkasidan tashqarida
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+from birthdays.models import Birthday  # noqa: E402
+from bot.services import birthday_notifications as notifications  # noqa: E402
+from bot.services.dates import TASHKENT_TZ, celebration_date  # noqa: E402
+from bot.services.greetings import greeting_text  # noqa: E402
+
+
+class NotificationTests(TestCase):
+    def setUp(self):
+        notifications._sent.clear()
+        self.bot = AsyncMock()
+
+    async def run_at(self, *moment):
+        now = datetime(*moment, tzinfo=TASHKENT_TZ)
+        return await notifications.run_due(self.bot, -1, now, time(6, 0), time(20, 0))
+
+    async def add(self, birth_date, name="Ali"):
+        return await Birthday.objects.acreate(full_name=name, birth_date=birth_date, relation="Akam")
+
+    async def test_sent_once_from_six_o_clock(self):
+        await self.add(date(1990, 5, 10))
+        await self.run_at(2027, 5, 10, 5, 59)
+        self.bot.send_message.assert_not_awaited()
+        await self.run_at(2027, 5, 10, 6, 0)
+        notifications._sent.clear()  # bot qayta ishga tushdi
+        await self.run_at(2027, 5, 10, 6, 1)
+        self.assertEqual(self.bot.send_message.await_count, 1)
+
+    async def test_sent_late_if_bot_was_down(self):
+        await self.add(date(1990, 5, 10))
+        await self.run_at(2027, 5, 10, 9, 30)
+        self.assertEqual(self.bot.send_message.await_count, 1)
+
+    async def test_failed_send_is_retried(self):
+        await self.add(date(1990, 5, 10))
+        self.bot.send_message.side_effect = [OSError("tarmoq"), None]
+        self.assertFalse(await self.run_at(2027, 5, 10, 6, 0))
+        self.assertTrue(await self.run_at(2027, 5, 10, 6, 5))
+        self.assertEqual(self.bot.send_message.await_count, 2)
+
+    async def test_leap_day_is_celebrated_every_year(self):
+        await self.add(date(2000, 2, 29))
+        await self.run_at(2027, 2, 28, 6, 0)
+        self.assertEqual(self.bot.send_message.await_count, 1)
+        await self.run_at(2028, 2, 28, 6, 0)
+        self.assertEqual(self.bot.send_message.await_count, 1)
+        await self.run_at(2028, 2, 29, 6, 0)
+        self.assertEqual(self.bot.send_message.await_count, 2)
+
+    async def test_reminder_crosses_new_year(self):
+        await self.add(date(1990, 1, 1))
+        await self.run_at(2026, 12, 31, 20, 0)
+        await self.run_at(2026, 12, 31, 20, 1)
+        self.assertEqual(self.bot.send_message.await_count, 1)
+        self.assertIn("ERTAGA", self.bot.send_message.await_args.kwargs["text"])
+
+    def test_text_is_safe_and_hides_relation(self):
+        for birth_year in (1990, 2020):
+            for birthday_id in range(6):
+                text = greeting_text(
+                    {"id": birthday_id, "full_name": "<" * 150, "birth_date": date(birth_year, 5, 10), "relation": "Akam"},
+                    2027,
+                )
+                self.assertNotIn("<<", text)
+                self.assertNotIn("Akam", text)
+                self.assertEqual("yosh</b> muborak" in text, birth_year == 2020)
+
+    def test_celebration_date(self):
+        self.assertEqual(celebration_date(date(2000, 2, 29), 2027), date(2027, 2, 28))
+        self.assertEqual(celebration_date(date(2000, 2, 29), 2028), date(2028, 2, 29))

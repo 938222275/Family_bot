@@ -142,85 +142,89 @@ def cancel_birthday():
 
 
 # ==================================================
+# SKIP PHOTO
+# ==================================================
+
+def skip_photo():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="⏭ Rasmsiz saqlash", callback_data="skip_photo")],
+            [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="cancel_birthday")],
+        ]
+    )
+
+
+# ==================================================
 # DELETE BIRTHDAY
 # ==================================================
 
-def confirm_delete_birthday(birthday_id,):
+def delete_buttons(birthdays):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"🗑 {birthday['full_name']}",
+                    callback_data=f"ask_delete_birthday_{birthday['id']}",
+                )
+            ]
+            for birthday in birthdays
+        ]
+    )
+
+
+def confirm_delete_birthday(birthday_id):
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text="🗑 Ha, o‘chirish",
-                    callback_data=(
-                        f"delete_birthday_{birthday_id}"
-                    ),
+                    callback_data=f"delete_birthday_{birthday_id}",
                 ),
-                InlineKeyboardButton(
-                    text="❌ Yo‘q",
-                    callback_data="birthday_list",
-                ),
+                InlineKeyboardButton(text="❌ Yo‘q", callback_data="keep_birthday"),
             ]
         ]
     )
 
 
-def relation_keyboard():
+# ==================================================
+# RELATIONS (ma'lumotni kirituvchi odamga nisbatan)
+# ==================================================
 
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="👨 Tog‘amning o‘g‘li",
-                    callback_data="relation_togam_ogli",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="👨 Tog'amni qizi",
-                    callback_data="relation_togam_qizi",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="👦 Jiyanim",
-                    callback_data="relation_jiyan",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="👩 Kelinoyim",
-                    callback_data="relation_kelinoyi",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="👨 Akam",
-                    callback_data="relation_aka",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="👨 Tog‘am",
-                    callback_data="relation_togam",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="👩 Xolam",
-                    callback_data="relation_xola",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="👩 Xolamni o'g'li",
-                    callback_data="relation_xolam_ogli",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="👩 Xolamni qizi",
-                    callback_data="relation_xolam_qizi",
-                )
-            ],
-        ]
-    )
+RELATIONS = {
+    "ota": "Otam",
+    "ona": "Onam",
+    "aka": "Akam",
+    "uka": "Ukam",
+    "opa": "Opam",
+    "singil": "Singlim",
+    "turmush": "Turmush o‘rtog‘im",
+    "ogil": "O‘g‘lim",
+    "qiz": "Qizim",
+    "jiyan": "Jiyanim",
+    "bobo": "Bobom",
+    "buvi": "Buvim",
+    "amaki": "Amakim",
+    "amma": "Ammam",
+    "togam": "Tog‘am",
+    "xola": "Xolam",
+    "kelinoyi": "Kelinoyim",
+    "pochcha": "Pochcham",
+    "amakim_ogli": "Amakimning o‘g‘li",
+    "amakim_qizi": "Amakimning qizi",
+    "ammam_ogli": "Ammamning o‘g‘li",
+    "ammam_qizi": "Ammamning qizi",
+    "togam_ogli": "Tog‘amning o‘g‘li",
+    "togam_qizi": "Tog‘amning qizi",
+    "xolam_ogli": "Xolamning o‘g‘li",
+    "xolam_qizi": "Xolamning qizi",
+}
+
+
+def relation_keyboard():
+    buttons = [
+        InlineKeyboardButton(text=text, callback_data=f"relation_{key}")
+        for key, text in RELATIONS.items()
+    ]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([InlineKeyboardButton(text="❌ Bekor qilish", callback_data="cancel_birthday")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)

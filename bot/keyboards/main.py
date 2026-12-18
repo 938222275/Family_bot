@@ -6,6 +6,16 @@ from aiogram.types import (
 )
 
 
+# Menyudagi barcha tugmalar matni
+MENU_BUTTONS = {
+    "🎂 Shu oyda tug‘ilgan kunlar",
+    "⏳ Yaqinlashayotgan tug‘ilgan kunlar",
+    "👤 Mening profilim",
+    "⚙️ Admin panel",
+    "👑 Boshqaruv",
+}
+
+
 # ==================================================
 # USER MENU
 # ==================================================

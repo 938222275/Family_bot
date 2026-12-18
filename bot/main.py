@@ -1,6 +1,7 @@
 import os
 import sys
 import asyncio
+import logging
 from datetime import datetime
 from io import BytesIO
 from html import escape
@@ -35,7 +36,6 @@ django.setup()
 # IMPORTS
 # ==================================================
 
-from asgiref.sync import sync_to_async
 from django.core.files.base import ContentFile
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
@@ -46,9 +46,11 @@ from aiogram.fsm.state import (State, StatesGroup,)
 from birthdays.models import Birthday
 from users.models import FamilyUser
 from bot.services.users import get_or_create_user
-from bot.services.birthday_notifications import (birthday_notification_loop, TASHKENT_TZ,)
-from bot.keyboards.main import (user_menu, admin_menu, super_admin_menu, group_menu,)
-from bot.keyboards.admin import (super_admin_panel, admin_panel, confirm_add_admin, birthday_admin_panel, cancel_birthday, confirm_delete_birthday, relation_keyboard,)
+from bot.services.birthday_notifications import birthday_notification_loop
+from bot.services.dates import celebrated_on, celebration_date, today_tashkent
+from bot.services.db import db_call
+from bot.keyboards.main import (MENU_BUTTONS, user_menu, admin_menu, super_admin_menu, group_menu,)
+from bot.keyboards.admin import (super_admin_panel, admin_panel, confirm_add_admin, birthday_admin_panel, cancel_birthday, confirm_delete_birthday, delete_buttons, relation_keyboard, skip_photo, RELATIONS,)
 
 # ==================================================
 # SETTINGS
@@ -59,7 +61,6 @@ if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN .env faylida topilmadi.")
 
 SUPER_ADMIN_ID = int(os.getenv( "SUPER_ADMIN_ID", "0",))
-GROUP_CHAT_ID = os.getenv("GROUP_CHAT_ID")
 
 # @username bo'lsa ham ishlaydi
 BOT_USERNAME = (os.getenv("BOT_USERNAME") or "").lstrip("@").strip()
@@ -86,10 +87,44 @@ class AddBirthdayState(StatesGroup):
 
 
 # ==================================================
+# HELPERS
+# ==================================================
+
+@dp.message.outer_middleware()
+async def reset_state_on_menu(handler, event, data):
+    # Ma'lumot kiritish paytida menyu tugmasi yoki buyruq bosilsa, u ism
+    # yoki sana deb qabul qilinmasin: jarayon bekor bo'ladi.
+    text = event.text or ""
+    if data.get("raw_state") and (text in MENU_BUTTONS or text.startswith("/")):
+        await data["state"].clear()
+        data["raw_state"] = None
+    return await handler(event, data)
+
+
+async def answer_long(message, header, blocks):
+    # Telegram bitta xabarda 4096 belgidan ortig'ini qabul qilmaydi.
+    text = header
+    for block in blocks:
+        if len(text) + len(block) > 4000:
+            await message.answer(text, parse_mode="HTML")
+            text = ""
+        text += block
+    await message.answer(text, parse_mode="HTML")
+
+
+def days_left_text(days_left):
+    if days_left == 0:
+        return "🎉 BUGUN!"
+    if days_left == 1:
+        return "🔔 Ertaga"
+    return f"⏳ {days_left} kun qoldi"
+
+
+# ==================================================
 # PERMISSION
 # ==================================================
 
-@sync_to_async
+@db_call
 def get_user_role(telegram_id):
     user = FamilyUser.objects.filter(telegram_id=telegram_id, is_active=True,).first()
     if not user:
@@ -111,7 +146,7 @@ async def is_super_admin(telegram_id,):
 # USER DATABASE
 # ==================================================
 
-@sync_to_async
+@db_call
 def find_user_by_telegram_id(telegram_id,):
     user = FamilyUser.objects.filter(telegram_id=telegram_id, is_active=True,).first()
     if not user:
@@ -123,7 +158,7 @@ def find_user_by_telegram_id(telegram_id,):
         "role": user.role,
     }
 
-@sync_to_async
+@db_call
 def set_user_admin(user_id,):
     user = FamilyUser.objects.filter(id=user_id, is_active=True,).first()
     if not user:
@@ -134,7 +169,7 @@ def set_user_admin(user_id,):
     user.save(update_fields=["role"])
     return {"full_name": user.full_name, "telegram_id": user.telegram_id,}
 
-@sync_to_async
+@db_call
 def remove_admin_by_id(user_id,):
     user = FamilyUser.objects.filter(id=user_id, is_active=True, role="ADMIN",).first()
     if not user:
@@ -143,13 +178,13 @@ def remove_admin_by_id(user_id,):
     user.save(update_fields=["role"])
     return {"full_name": user.full_name, "telegram_id": user.telegram_id,}
 
-@sync_to_async
+@db_call
 def get_all_users():
     users = FamilyUser.objects.filter(is_active=True).order_by("id")
     return list(
         users.values("id", "full_name", "telegram_id", "phone", "role", "created_at",))
 
-@sync_to_async
+@db_call
 def get_admin_users():
     users = FamilyUser.objects.filter(is_active=True, role="ADMIN",).order_by("id")
     return list(
@@ -159,15 +194,15 @@ def get_admin_users():
 # STATISTICS
 # ==================================================
 
-@sync_to_async
+@db_call
 def get_statistics():
     total_users = FamilyUser.objects.filter(is_active=True).count()
     admins = FamilyUser.objects.filter(is_active=True, role="ADMIN",).count()
     super_admins = FamilyUser.objects.filter(is_active=True, role="SUPER_ADMIN",).count()
     normal_users = FamilyUser.objects.filter(is_active=True, role="USER",).count()
     total_birthdays = Birthday.objects.filter(is_active=True).count()
-    today = datetime.now(TASHKENT_TZ).date()
-    today_birthdays = Birthday.objects.filter(is_active=True, birth_date__month=today.month, birth_date__day=today.day,).count()
+    today = today_tashkent()
+    today_birthdays = Birthday.objects.filter(celebrated_on(today), is_active=True).count()
     month_birthdays = Birthday.objects.filter(is_active=True, birth_date__month=today.month,).count()
     return {
         "total_users": total_users,
@@ -183,9 +218,9 @@ def get_statistics():
 # BIRTHDAY DATABASE
 # ==================================================
 
-@sync_to_async
+@db_call
 def get_month_birthdays():
-    today = datetime.now(TASHKENT_TZ).date()
+    today = today_tashkent()
     birthdays = Birthday.objects.filter(is_active=True, birth_date__month=today.month,).order_by("birth_date__day")
     result = []
     for birthday in birthdays:
@@ -198,15 +233,15 @@ def get_month_birthdays():
             })
     return result
 
-@sync_to_async
+@db_call
 def get_upcoming_birthdays():
-    today = datetime.now(TASHKENT_TZ).date()
+    today = today_tashkent()
     birthdays = Birthday.objects.filter(is_active=True)
     result = []
     for birthday in birthdays:
-        birthday_this_year = birthday.birth_date.replace(year=today.year)
+        birthday_this_year = celebration_date(birthday.birth_date, today.year)
         if birthday_this_year < today:
-            birthday_this_year = birthday.birth_date.replace(year=today.year + 1)
+            birthday_this_year = celebration_date(birthday.birth_date, today.year + 1)
         days_left = (birthday_this_year - today).days
         if 0 <= days_left <= 7:
             result.append({
@@ -219,25 +254,30 @@ def get_upcoming_birthdays():
     result.sort(key=lambda x: x["days_left"])
     return result
 
-@sync_to_async
+@db_call
 def get_today_birthdays():
-    today = datetime.now(TASHKENT_TZ).date()
-    birthdays = Birthday.objects.filter(is_active=True, birth_date__month=today.month, birth_date__day=today.day,)
+    today = today_tashkent()
+    birthdays = Birthday.objects.filter(celebrated_on(today), is_active=True)
     return list(birthdays.values("id", "full_name", "birth_date", "relation",))
 
-@sync_to_async
+@db_call
 def get_all_birthdays():
     birthdays = Birthday.objects.filter(is_active=True).order_by("birth_date__month", "birth_date__day",)
     return list(
         birthdays.values("id", "full_name", "birth_date", "relation",))
 
-@sync_to_async
+@db_call
 def create_birthday(full_name, birth_date, relation, photo_data,):
     birthday = Birthday.objects.create(full_name=full_name, birth_date=birth_date, relation=relation,)
-    birthday.photo.save("birthday.jpg", ContentFile(photo_data), save=True,)
+    if photo_data:
+        birthday.photo.save("birthday.jpg", ContentFile(photo_data), save=True,)
     return birthday.id
 
-@sync_to_async
+@db_call
+def get_birthday_name(birthday_id,):
+    return Birthday.objects.filter(id=birthday_id, is_active=True,).values_list("full_name", flat=True).first()
+
+@db_call
 def delete_birthday(birthday_id,):
     birthday = Birthday.objects.filter(id=birthday_id, is_active=True,).first()
     if not birthday:
@@ -369,7 +409,7 @@ async def users_callback(callback: CallbackQuery,):
         await callback.message.answer("👥 Hozircha foydalanuvchilar yo‘q.")
         await callback.answer()
         return
-    text = "👥 <b>FOYDALANUVCHILAR</b>\n\n"
+    blocks = []
     for user in users:
         safe_full_name = escape(user["full_name"])
         if user["role"] == "SUPER_ADMIN":
@@ -378,15 +418,15 @@ async def users_callback(callback: CallbackQuery,):
             role_text = "⚙️ ADMIN"
         else:
             role_text = "👤 USER"
-        text += (
+        block = (
             f"🆔 <code>{user['telegram_id']}</code>\n"
             f"📝 {safe_full_name}\n"
             f"👤 {role_text}\n"
         )
         if user["phone"]:
-            text += (f"📱 {escape(user['phone'])}\n")
-        text += "\n"
-    await callback.message.answer(text, parse_mode="HTML",)
+            block += (f"📱 {escape(user['phone'])}\n")
+        blocks.append(block + "\n")
+    await answer_long(callback.message, "👥 <b>FOYDALANUVCHILAR</b>\n\n", blocks)
     await callback.answer()
 
 # ==================================================
@@ -507,8 +547,7 @@ async def remove_admin_callback(callback: CallbackQuery,):
         return
     buttons = []
     for admin in admins:
-        safe_name = escape(admin["full_name"])
-        buttons.append([InlineKeyboardButton(text=f"➖ {safe_name}", callback_data=(f"remove_admin_{admin['id']}"),)])
+        buttons.append([InlineKeyboardButton(text=f"➖ {admin['full_name']}", callback_data=(f"remove_admin_{admin['id']}"),)])
     keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
     await callback.message.answer(
         "➖ <b>ADMINNI OLIB TASHLASH</b>\n\n"
@@ -610,6 +649,9 @@ async def birthday_full_name(message: Message, state: FSMContext,):
     if len(full_name) < 2:
         await message.answer("❌ Ism juda qisqa.")
         return
+    if len(full_name) > 150:
+        await message.answer("❌ Ism juda uzun (150 belgidan oshmasin).")
+        return
     await state.update_data(full_name=full_name)
     await state.set_state(AddBirthdayState.waiting_birth_date)
     await message.answer(
@@ -634,10 +676,14 @@ async def birthday_birth_date(message: Message, state: FSMContext,):
             "To‘g‘ri format:\n"
             "<code>15.10.2018</code>", parse_mode="HTML",)
         return
+    if birth_date > today_tashkent() or birth_date.year < 1900:
+        await message.answer("❌ Bunday tug‘ilgan sana bo‘lishi mumkin emas. Yilini tekshiring.")
+        return
     await state.update_data(birth_date=birth_date.isoformat())
     await state.set_state(AddBirthdayState.waiting_relation)
     await message.answer(
-        "3️⃣ <b>Qarindoshligini tanlang:</b>",
+        "3️⃣ <b>Bu inson SIZGA kim bo‘ladi?</b>\n\n"
+        "Ro‘yxatdan tanlang yoki o‘zingiz yozib yuboring.",
         reply_markup=relation_keyboard(),
         parse_mode="HTML",
     )
@@ -646,39 +692,38 @@ async def birthday_birth_date(message: Message, state: FSMContext,):
 # BIRTHDAY RELATION
 # ==================================================
 
+PHOTO_PROMPT = (
+    "4️⃣ <b>RASMINI YUBORING</b> 📷\n\n"
+    "Rasm guruhdagi tabrikka qo‘shiladi. "
+    "Rasm bo‘lmasa, o‘tkazib yuboring."
+)
+
 @dp.callback_query(AddBirthdayState.waiting_relation, F.data.startswith("relation_"))
 async def birthday_relation(callback: CallbackQuery, state: FSMContext):
-    relations = {
-        "relation_togam_ogli": "Tog‘amning o‘g‘li",
-        "relation_togam_qizi": "Tog'amni qizi",
-        "relation_jiyan": "Jiyanim",
-        "relation_kelinoyi": "Kelinoyim",
-        "relation_aka": "Akam",
-        "relation_togam": "Tog‘am",
-        "relation_xola": "Xolam",
-        "relation_xolam_ogli": "Xolamni o'g'li",
-        "relation_xolam_qizi": "Xolamni qizi",
-    }
-
-    relation = relations.get(callback.data)
+    relation = RELATIONS.get(callback.data.removeprefix("relation_"))
     if not relation:
         await callback.answer("❌ Qarindoshlik topilmadi.", show_alert=True,)
         return
     await state.update_data(relation=relation)
     await state.set_state(AddBirthdayState.waiting_photo)
-    await callback.message.edit_text(
-        "4️⃣ <b>RASMINI YUBORING</b> 📷\n\n"
-        "Tug‘ilgan kun egasining rasmini "
-        "Telegram orqali yuboring.",
-        reply_markup=cancel_birthday(), parse_mode="HTML",)
+    await callback.message.edit_text(PHOTO_PROMPT, reply_markup=skip_photo(), parse_mode="HTML",)
     await callback.answer()
+
+@dp.message(AddBirthdayState.waiting_relation)
+async def birthday_relation_text(message: Message, state: FSMContext,):
+    relation = (message.text or "").strip()
+    if not relation or len(relation) > 100:
+        await message.answer("❌ Qarindoshlikni tanlang yoki matn bilan yozing (100 belgigacha).")
+        return
+    await state.update_data(relation=relation)
+    await state.set_state(AddBirthdayState.waiting_photo)
+    await message.answer(PHOTO_PROMPT, reply_markup=skip_photo(), parse_mode="HTML",)
 
 # ==================================================
 # BIRTHDAY PHOTO
 # ==================================================
 
-@dp.message(AddBirthdayState.waiting_photo, F.photo,)
-async def birthday_photo(message: Message, state: FSMContext,):
+async def save_birthday(message: Message, state: FSMContext, photo_data=None,):
     data = await state.get_data()
     full_name = data.get("full_name")
     birth_date_raw = data.get("birth_date")
@@ -688,31 +733,36 @@ async def birthday_photo(message: Message, state: FSMContext,):
         await message.answer("❌ Ma’lumotlar to‘liq emas. Qaytadan boshlang.")
         return
     birth_date = datetime.fromisoformat(birth_date_raw).date()
-    photo = message.photo[-1]
-    try:
-        telegram_file = await bot.get_file(photo.file_id)
-        photo_bytes = BytesIO()
-        await bot.download_file(telegram_file.file_path, destination=photo_bytes,)
-        photo_bytes.seek(0)
-        birthday_id = await create_birthday(full_name=full_name, birth_date=birth_date, relation=relation, photo_data=photo_bytes.read(),)
-    except Exception as e:
-        print("❌ Tug‘ilgan kun saqlash xatosi:", e,)
-        await message.answer("❌ Rasmni saqlashda xatolik yuz berdi. Qaytadan urinib ko‘ring.")
-        return
+    birthday_id = await create_birthday(full_name=full_name, birth_date=birth_date, relation=relation, photo_data=photo_data,)
     await state.clear()
     await message.answer(
         "✅ <b>TUG‘ILGAN KUN SAQLANDI!</b>\n\n"
         f"📝 Ism: <b>{escape(full_name)}</b>\n"
-        f"📅 Sana: "
-        f"<b>{birth_date.strftime('%d.%m.%Y')}</b>\n"
-        f"👨‍👩‍👦 Qarindoshligi: "
-        f"<b>{escape(relation)}</b>\n"
-        "📷 Rasm: <b>saqlandi</b>\n"
+        f"📅 Sana: <b>{birth_date.strftime('%d.%m.%Y')}</b>\n"
+        f"👨‍👩‍👦 Sizga: <b>{escape(relation)}</b>\n"
+        f"📷 Rasm: <b>{'saqlandi' if photo_data else 'yo‘q'}</b>\n"
         f"🆔 ID: <code>{birthday_id}</code>", parse_mode="HTML",)
+
+@dp.message(AddBirthdayState.waiting_photo, F.photo,)
+async def birthday_photo(message: Message, state: FSMContext,):
+    try:
+        photo_bytes = BytesIO()
+        await bot.download(message.photo[-1], destination=photo_bytes,)
+        await save_birthday(message, state, photo_bytes.getvalue(),)
+    except Exception:
+        logging.exception("Tug‘ilgan kunni saqlash xatosi")
+        await message.answer("❌ Saqlashda xatolik yuz berdi. Rasmni qayta yuboring.")
+
+@dp.callback_query(AddBirthdayState.waiting_photo, F.data == "skip_photo")
+async def birthday_skip_photo(callback: CallbackQuery, state: FSMContext,):
+    await callback.answer()
+    await save_birthday(callback.message, state,)
 
 @dp.message(AddBirthdayState.waiting_photo)
 async def birthday_photo_invalid(message: Message,):
-    await message.answer("❌ Iltimos, <b>rasm</b> yuboring. 📷", parse_mode="HTML",)
+    await message.answer(
+        "❌ Iltimos, <b>rasm</b> yuboring yoki o‘tkazib yuboring. 📷",
+        reply_markup=skip_photo(), parse_mode="HTML",)
 
 # ==================================================
 # CANCEL BIRTHDAY
@@ -738,15 +788,40 @@ async def birthday_list_callback(callback: CallbackQuery,):
         await callback.message.answer("🎂 Hozircha tug‘ilgan kunlar yo‘q.")
         await callback.answer()
         return
-    await callback.message.answer("🎂 <b>TUG‘ILGAN KUNLAR RO‘YXATI</b>", parse_mode="HTML",)
-    for birthday in birthdays:
-        safe_name = escape(birthday["full_name"])
-        text = (
-            f"🎂 <b>{safe_name}</b>\n"
-            f"📅 "
-            f"{birthday['birth_date'].strftime('%d.%m.%Y')}\n"
-            f"🆔 ID: <code>{birthday['id']}</code>")
-        await callback.message.answer(text, reply_markup=confirm_delete_birthday(birthday["id"]), parse_mode="HTML",)
+    page_size = 15
+    for start in range(0, len(birthdays), page_size):
+        page = birthdays[start:start + page_size]
+        text = "🎂 <b>TUG‘ILGAN KUNLAR RO‘YXATI</b>\n\n" if start == 0 else ""
+        for birthday in page:
+            text += (
+                f"🎂 <b>{escape(birthday['full_name'])}</b>\n"
+                f"📅 {birthday['birth_date'].strftime('%d.%m.%Y')}\n"
+                f"👨‍👩‍👦 {escape(birthday['relation'] or 'Kiritilmagan')}\n\n")
+        await callback.message.answer(text, reply_markup=delete_buttons(page), parse_mode="HTML",)
+    await callback.answer()
+
+# ==================================================
+# ASK DELETE BIRTHDAY
+# ==================================================
+
+@dp.callback_query(F.data.startswith("ask_delete_birthday_"))
+async def ask_delete_birthday_callback(callback: CallbackQuery,):
+    if not await is_admin_or_super_admin(callback.from_user.id):
+        await callback.answer("❌ Ruxsat yo‘q.", show_alert=True,)
+        return
+    birthday_id = int(callback.data.split("_")[-1])
+    full_name = await get_birthday_name(birthday_id)
+    if not full_name:
+        await callback.answer("❌ Tug‘ilgan kun topilmadi.", show_alert=True,)
+        return
+    await callback.message.answer(
+        f"🗑 <b>{escape(full_name)}</b> ro‘yxatdan o‘chirilsinmi?",
+        reply_markup=confirm_delete_birthday(birthday_id), parse_mode="HTML",)
+    await callback.answer()
+
+@dp.callback_query(F.data == "keep_birthday")
+async def keep_birthday_callback(callback: CallbackQuery,):
+    await callback.message.edit_text("👌 O‘chirilmadi.")
     await callback.answer()
 
 # ==================================================
@@ -763,14 +838,15 @@ async def today_birthdays_callback(callback: CallbackQuery,):
         await callback.message.answer("🎂 Bugun tug‘ilgan kun egasi yo‘q.")
         await callback.answer()
         return
-    text = ("🎉 <b>BUGUN TUG‘ILGAN KUN!</b>\n\n")
+    header = "🎉 <b>BUGUN TUG‘ILGAN KUN!</b>\n\n"
+    blocks = []
     for birthday in birthdays:
         safe_name = escape(birthday["full_name"])
         safe_relation = escape(birthday["relation"] or "Kiritilmagan")
-        text += (
+        blocks.append(
             f"🎂 <b>{safe_name}</b>\n"
             f"👨‍👩‍👦 {safe_relation}\n\n")
-    await callback.message.answer(text, parse_mode="HTML",)
+    await answer_long(callback.message, header, blocks)
     await callback.answer()
 
 # ==================================================
@@ -788,15 +864,16 @@ async def month_birthdays_callback(callback: CallbackQuery,):
         await callback.answer()
         return
 
-    text = ("📅 <b>SHU OY TUG‘ILGAN KUNLAR</b>\n\n")
+    header = "📅 <b>SHU OY TUG‘ILGAN KUNLAR</b>\n\n"
+    blocks = []
     for birthday in birthdays:
         safe_name = escape(birthday["full_name"])
         safe_relation = escape(birthday["relation"] or "Kiritilmagan")
-        text += (
+        blocks.append(
             f"🎂 <b>{safe_name}</b>\n"
             f"📅 {birthday['date']}\n"
             f"👨‍👩‍👦 {safe_relation}\n\n")
-    await callback.message.answer(text, parse_mode="HTML",)
+    await answer_long(callback.message, header, blocks)
     await callback.answer()
 
 # ==================================================
@@ -832,14 +909,15 @@ async def group_month_birthdays(callback: CallbackQuery,):
     if not birthdays:
         await callback.message.answer("🎂 Bu oyda tug‘ilgan kunlar yo‘q.")
         return
-    text = ("📅 <b>SHU OYDA TUG‘ILGAN KUNLAR</b>\n\n")
+    header = "📅 <b>SHU OYDA TUG‘ILGAN KUNLAR</b>\n\n"
+    blocks = []
 
     for birthday in birthdays:
         safe_name = escape(birthday["full_name"])
-        text += (
+        blocks.append(
             f"🎂 <b>{safe_name}</b>\n"
             f"📅 {birthday['date']}\n")
-    await callback.message.answer(text, parse_mode="HTML",)
+    await answer_long(callback.message, header, blocks)
 
 # ==================================================
 # GROUP - UPCOMING
@@ -852,20 +930,16 @@ async def group_upcoming_birthdays(callback: CallbackQuery,):
     if not birthdays:
         await callback.message.answer("⏳ Keyingi 7 kun ichida tug‘ilgan kun yo‘q.")
         return
-    text = ("⏳ <b>YAQINLASHAYOTGAN TUG‘ILGAN KUNLAR</b>\n\n")
+    header = "⏳ <b>YAQINLASHAYOTGAN TUG‘ILGAN KUNLAR</b>\n\n"
+    blocks = []
     for birthday in birthdays:
-        if birthday["days_left"] == 0:
-            left = "🎉 BUGUN!"
-        elif birthday["days_left"] == 1:
-            left = "🔔 Ertaga"
-        else:
-            left = (f"⏳ {birthday['days_left']} kun qoldi")
+        left = days_left_text(birthday["days_left"])
         safe_name = escape(birthday["full_name"])
-        text += (
+        blocks.append(
             f"🎂 <b>{safe_name}</b>\n"
             f"📅 {birthday['date']}\n"
             f"{left}\n\n")
-    await callback.message.answer(text, parse_mode="HTML",)
+    await answer_long(callback.message, header, blocks)
 
 
 # ==================================================
@@ -878,11 +952,12 @@ async def month_birthdays_handler(message: Message,):
     if not birthdays:
         await message.answer("🎂 Bu oyda tug‘ilgan kunlar yo‘q.")
         return
-    text = ("📅 <b>SHU OYDA TUG‘ILGAN KUNLAR</b>\n\n")
+    header = "📅 <b>SHU OYDA TUG‘ILGAN KUNLAR</b>\n\n"
+    blocks = []
     for birthday in birthdays:
         safe_name = escape(birthday["full_name"])
-        text += (f"🎂 <b>{safe_name}</b> — {birthday['date']}\n")
-    await message.answer(text, parse_mode="HTML",)
+        blocks.append(f"🎂 <b>{safe_name}</b> — {birthday['date']}\n")
+    await answer_long(message, header, blocks)
 
 
 # ==================================================
@@ -895,20 +970,16 @@ async def upcoming_birthdays_handler(message: Message,):
     if not birthdays:
         await message.answer("⏳ Keyingi 7 kun ichida tug‘ilgan kun yo‘q.")
         return
-    text = ("⏳ <b>YAQINLASHAYOTGAN TUG‘ILGAN KUNLAR</b>\n\n")
+    header = "⏳ <b>YAQINLASHAYOTGAN TUG‘ILGAN KUNLAR</b>\n\n"
+    blocks = []
     for birthday in birthdays:
-        if birthday["days_left"] == 0:
-            left = "🎉 BUGUN!"
-        elif birthday["days_left"] == 1:
-            left = "🔔 Ertaga"
-        else:
-            left = (f"⏳ {birthday['days_left']} kun qoldi")
+        left = days_left_text(birthday["days_left"])
         safe_name = escape(birthday["full_name"])
-        text += (
+        blocks.append(
             f"🎂 <b>{safe_name}</b>\n"
             f"📅 {birthday['date']}\n"
             f"{left}\n\n")
-    await message.answer(text, parse_mode="HTML",)
+    await answer_long(message, header, blocks)
 
 
 # ==================================================
@@ -948,20 +1019,22 @@ async def group_all_birthdays(callback: CallbackQuery):
     if not birthdays:
         await callback.message.answer("🎂 Hozircha tug‘ilgan kunlar yo‘q.")
         return
-    text = "🎂 <b>HAMMA TUG‘ILGAN KUNLAR</b>\n\n"
+    header = "🎂 <b>HAMMA TUG‘ILGAN KUNLAR</b>\n\n"
+    blocks = []
     for birthday in birthdays:
         safe_name = escape(birthday["full_name"])
-        text += (
+        blocks.append(
             f"🎂 <b>{safe_name}</b>\n"
             f"📅 {birthday['birth_date'].strftime('%d.%m.%Y')}\n\n"
         )
-    await callback.message.answer(text, parse_mode="HTML")
+    await answer_long(callback.message, header, blocks)
 
 # ==================================================
 # MAIN
 # ==================================================
 
 async def main():
+    logging.basicConfig(level=logging.INFO)
     print("==================================")
     print("🤖 Bot ishga tushmoqda...")
     print("🎂 Birthday scheduler ishga tushmoqda...")
