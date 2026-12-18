@@ -96,12 +96,12 @@ def text_layers(name, age):
     gold = Image.new("L", (W, H))
     ImageDraw.Draw(white).text((W / 2, 610), "Tug‘ilgan kuningiz muborak!", font=font(42), fill=255, anchor="mm")
     lines, size = fit_lines(name)
-    y = 700 if len(lines) == 1 else 680
+    y = 705 if len(lines) == 1 else 675
     for line in lines:
         ImageDraw.Draw(gold).text((W / 2, y), line, font=font(size), fill=255, anchor="mm")
         y += size + 12
     if age:
-        ImageDraw.Draw(white).text((W / 2, 815), f"{age} yosh", font=font(46), fill=255, anchor="mm")
+        ImageDraw.Draw(white).text((W / 2, 842), f"{age} yosh", font=font(46), fill=255, anchor="mm")
     return white, gold
 
 
