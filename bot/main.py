@@ -46,6 +46,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import (State, StatesGroup,)
 from birthdays.models import Birthday
 from users.models import FamilyUser
+from bot.handlers import profile
 from bot.services.users import get_or_create_user, is_approved, set_user_access
 from bot.services.congratulations import add_congratulation, get_congratulators
 from bot.services.birthday_notifications import birthday_notification_loop, get_birthday, send_card
@@ -75,6 +76,7 @@ BOT_USERNAME = (os.getenv("BOT_USERNAME") or "").lstrip("@").strip()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+dp.include_router(profile.router)
 
 # ==================================================
 # STATES
@@ -380,35 +382,7 @@ async def start_handler(message: Message, command: CommandObject,):
     # ==================================================
 
     if command.args == "profile":
-        # SUPER ADMIN
-        if user.role == "SUPER_ADMIN":
-            await message.answer(
-                "👑 <b>BOSH ADMIN</b>\n\n"
-                "Kerakli bo‘limni tanlang:",
-                reply_markup=super_admin_panel(),
-                parse_mode="HTML",
-            )
-            return
-        # ADMIN
-        if user.role == "ADMIN":
-            await message.answer(
-                "⚙️ <b>ADMIN PANEL</b>\n\n"
-                "Kerakli bo‘limni tanlang:",
-                reply_markup=admin_panel(),
-                parse_mode="HTML",
-            )
-            return
-        # USER
-        phone = escape(user.phone or "Kiritilmagan")
-        await message.answer(
-            "👤 <b>MENING PROFILIM</b>\n\n"
-            f"📝 Ism: <b>{safe_name}</b>\n"
-            f"📱 Telefon: <b>{phone}</b>\n"
-            f"🆔 Telegram ID: "
-            f"<code>{user.telegram_id}</code>\n"
-            "👤 Rol: <b>Oddiy foydalanuvchi</b>",
-            parse_mode="HTML",
-        )
+        await profile.send_profile(message)
         return
 
     # ==================================================
@@ -1141,36 +1115,6 @@ async def upcoming_birthdays_handler(message: Message,):
             f"📅 {birthday['date']}\n"
             f"{left}\n\n")
     await answer_long(message, header, blocks)
-
-
-# ==================================================
-# USER PROFILE BUTTON
-# ==================================================
-
-@dp.message(F.text == "👤 Mening profilim")
-async def my_profile_handler(message: Message,):
-
-    # Foydalanuvchi mavjud bo‘lmasa, avtomatik yaratiladi.
-    user, _ = await get_or_create_user(message.from_user.id, message.from_user.full_name,)
-    role_names = {
-        "USER": "Oddiy foydalanuvchi",
-        "ADMIN": "Admin",
-        "SUPER_ADMIN": "Super admin",
-    }
-
-    safe_name = escape(user.full_name)
-    safe_phone = escape(user.phone or "Kiritilmagan")
-    role_name = role_names.get(user.role, user.role,)
-
-    text = (
-        "👤 <b>MENING PROFILIM</b>\n\n"
-        f"📝 Ism: <b>{safe_name}</b>\n"
-        f"📱 Telefon: <b>{safe_phone}</b>\n"
-        f"🆔 Telegram ID: "
-        f"<code>{user.telegram_id}</code>\n"
-        f"👤 Rol: <b>{role_name}</b>"
-    )
-    await message.answer(text, parse_mode="HTML",)
 
 
 @dp.callback_query(F.data == "group_all_birthdays")

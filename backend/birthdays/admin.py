@@ -3,7 +3,7 @@ from .models import Birthday, Congratulation
 
 @admin.register(Birthday)
 class BirthdayAdmin(admin.ModelAdmin):
-    list_display = ('id', 'full_name', 'birth_date', 'relation', 'is_active')
+    list_display = ('id', 'full_name', 'birth_date', 'relation', 'user', 'is_active')
     search_fields = ('full_name', 'relation',)
     list_filter = ('is_active',)
 

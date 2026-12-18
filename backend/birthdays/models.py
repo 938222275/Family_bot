@@ -5,6 +5,9 @@ class Birthday(models.Model):
     birth_date = models.DateField()
     relation = models.CharField(max_length=100, blank=True)
     photo = models.ImageField(upload_to="birthdays/", blank=True, null=True)
+    # Shu odamning Telegram hisobi: profilidan o'z rasmini almashtira oladi
+    user = models.OneToOneField(
+        "users.FamilyUser", on_delete=models.SET_NULL, null=True, blank=True, related_name="birthday")
     is_active = models.BooleanField(default=True)
     last_greeting_year = models.PositiveIntegerField(null=True, blank=True)
     last_reminder_year = models.PositiveIntegerField(null=True, blank=True)

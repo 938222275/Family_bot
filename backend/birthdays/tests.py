@@ -9,7 +9,8 @@ from django.test import TestCase
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 from birthdays.models import Birthday  # noqa: E402
-from bot.services import birthday_notifications as notifications  # noqa: E402
+from users.models import FamilyUser  # noqa: E402
+from bot.services import birthday_notifications as notifications, profiles  # noqa: E402
 from bot.services.dates import TASHKENT_TZ, celebration_date  # noqa: E402
 from bot.services.greetings import greeting_text  # noqa: E402
 
@@ -97,3 +98,23 @@ class NotificationTests(TestCase):
     def test_celebration_date(self):
         self.assertEqual(celebration_date(date(2000, 2, 29), 2027), date(2027, 2, 28))
         self.assertEqual(celebration_date(date(2000, 2, 29), 2028), date(2028, 2, 29))
+
+
+class ProfileTests(TestCase):
+    def setUp(self):
+        closer = patch("bot.services.db.close_old_connections")
+        closer.start()
+        self.addCleanup(closer.stop)
+
+    async def test_birthday_has_one_owner(self):
+        first = await FamilyUser.objects.acreate(telegram_id=1, full_name="A")
+        second = await FamilyUser.objects.acreate(telegram_id=2, full_name="B")
+        one = await Birthday.objects.acreate(full_name="Ali", birth_date=date(1990, 5, 10))
+        two = await Birthday.objects.acreate(full_name="Vali", birth_date=date(1991, 5, 10))
+        self.assertEqual(await profiles.link_birthday(first.id, one.id), (1, "Ali"))
+        self.assertIsNone(await profiles.link_birthday(second.id, one.id))
+        # Xato tanlagan odam boshqasiga o'tsa, eskisi bo'shaydi
+        self.assertEqual(await profiles.link_birthday(first.id, two.id), (1, "Vali"))
+        self.assertEqual((await profiles.get_my_birthday(1))["full_name"], "Vali")
+        self.assertEqual([b["full_name"] for b in await profiles.get_unlinked()], ["Ali"])
+        self.assertIsNone(await profiles.change_my_photo(2, b"x"))
