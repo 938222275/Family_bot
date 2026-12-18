@@ -89,6 +89,18 @@ def confirm_add_admin():
     )
 
 
+def memory_keyboard(photo_id):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="📤 Guruhga yuborish", callback_data=f"memory_share_{photo_id}")],
+            [
+                InlineKeyboardButton(text="🔄 Boshqasi", callback_data=f"memory_next_{photo_id}"),
+                InlineKeyboardButton(text="🙈 Chiqmasin", callback_data=f"memory_hide_{photo_id}"),
+            ],
+        ]
+    )
+
+
 # ==================================================
 # USER ACCESS
 # ==================================================
@@ -142,6 +154,7 @@ def birthday_admin_panel():
                     callback_data="month_birthdays",
                 )
             ],
+            [InlineKeyboardButton(text="📸 Xotiralar", callback_data="memory_next_0")],
         ]
     )
 
