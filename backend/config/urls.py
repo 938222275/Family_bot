@@ -17,16 +17,12 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import path
 from django.conf import settings
-from django.conf.urls.static import static
+from django.contrib.admin.views.decorators import staff_member_required
+from django.views.static import serve
 
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    # Oilaviy rasmlarni faqat admin ko'ra oladi
+    path("media/<path:path>", staff_member_required(serve), {"document_root": settings.MEDIA_ROOT}),
 ]
-
-
-if settings.DEBUG:
-    urlpatterns += static(
-        settings.MEDIA_URL,
-        document_root=settings.MEDIA_ROOT,
-    )

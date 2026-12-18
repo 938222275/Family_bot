@@ -3,12 +3,14 @@ import os
 from datetime import datetime, time, timedelta
 
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import FSInputFile
+from aiogram.types import BufferedInputFile, FSInputFile
 
 from birthdays.models import Birthday
+from bot.keyboards.main import congratulate_keyboard
+from bot.services.card import render_card
 from bot.services.dates import TASHKENT_TZ, celebrated_on
 from bot.services.db import db_call
-from bot.services.greetings import greeting_text, reminder_text
+from bot.services.greetings import child_age, greeting_text, reminder_text
 
 DEFAULT_GREETING_TIME = "06:00"
 DEFAULT_REMINDER_TIME = "20:00"
@@ -22,17 +24,27 @@ _sent = set()
 # DATABASE
 # ==========================================
 
+def as_dict(birthday):
+    return {
+        "id": birthday.id,
+        "full_name": birthday.full_name,
+        "birth_date": birthday.birth_date,
+        "photo": birthday.photo.path if birthday.photo and os.path.exists(birthday.photo.path) else None,
+    }
+
+
+@db_call
+def get_birthday(birthday_id):
+    birthday = Birthday.objects.filter(id=birthday_id, is_active=True).first()
+    return as_dict(birthday) if birthday else None
+
+
 @db_call
 def get_pending(day, year_field):
     """Shu kuni nishonlanadigan va hali xabar yuborilmagan tug'ilgan kunlar."""
     birthdays = Birthday.objects.filter(celebrated_on(day), is_active=True).order_by("id")
     return [
-        {
-            "id": birthday.id,
-            "full_name": birthday.full_name,
-            "birth_date": birthday.birth_date,
-            "photo": birthday.photo.path if birthday.photo else None,
-        }
+        as_dict(birthday)
         for birthday in birthdays
         if getattr(birthday, year_field) != day.year
     ]
@@ -46,15 +58,42 @@ def mark_sent(birthday_id, year_field, year):
 # SEND
 # ==========================================
 
-async def send_greeting(bot, chat_id, birthday, year):
+async def send_card(bot, chat_id, birthday, year, keyboard=None):
+    """Animatsion tabrik; bo'lmasa oddiy rasm; u ham bo'lmasa matn."""
     text = greeting_text(birthday, year)
-    if birthday["photo"] and os.path.exists(birthday["photo"]):
+    common = {"chat_id": chat_id, "parse_mode": "HTML", "reply_markup": keyboard}
+    video = None
+    try:
+        video = await asyncio.to_thread(
+            render_card, birthday["full_name"], birthday["photo"], child_age(birthday, year), birthday["id"] + year,
+        )
+    except Exception as e:
+        print(f"⚠️ Animatsiya tayyorlanmadi: {e}")
+    # Faqat Telegram aniq rad etganda boshqa turga o'tamiz: tarmoq xatosida
+    # xabar yetib borgan bo'lishi mumkin.
+    if video:
         try:
-            await bot.send_photo(chat_id=chat_id, photo=FSInputFile(birthday["photo"]), caption=text, parse_mode="HTML")
+            await bot.send_animation(
+                animation=BufferedInputFile(video, "tabrik.mp4"), caption=text, request_timeout=180, **common)
+            return
+        except TelegramBadRequest as e:
+            print(f"⚠️ Animatsiya yuborilmadi: {e}")
+    if birthday["photo"]:
+        try:
+            await bot.send_photo(photo=FSInputFile(birthday["photo"]), caption=text, **common)
             return
         except TelegramBadRequest as e:
             print(f"⚠️ Rasm yuborilmadi, matn yuboriladi: {e}")
-    await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
+    await bot.send_message(text=text, **common)
+
+
+async def send_greeting(bot, chat_id, birthday, year):
+    await send_card(bot, chat_id, birthday, year, congratulate_keyboard(birthday["id"], year))
+    try:
+        # Yolg'iz emojini Telegram o'zi katta va harakatli ko'rsatadi
+        await bot.send_message(chat_id=chat_id, text="🎉")
+    except Exception as e:
+        print(f"⚠️ Emoji yuborilmadi: {e}")
 
 
 async def send_reminder(bot, chat_id, birthday, year):

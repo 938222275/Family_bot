@@ -1,7 +1,7 @@
 import sys
 from datetime import date, datetime, time
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from django.test import TestCase
 
@@ -18,6 +18,9 @@ class NotificationTests(TestCase):
     def setUp(self):
         notifications._sent.clear()
         self.bot = AsyncMock()
+        renderer = patch.object(notifications, "render_card", return_value=b"mp4")
+        self.render = renderer.start()
+        self.addCleanup(renderer.stop)
 
     async def run_at(self, *moment):
         now = datetime(*moment, tzinfo=TASHKENT_TZ)
@@ -29,32 +32,32 @@ class NotificationTests(TestCase):
     async def test_sent_once_from_six_o_clock(self):
         await self.add(date(1990, 5, 10))
         await self.run_at(2027, 5, 10, 5, 59)
-        self.bot.send_message.assert_not_awaited()
+        self.bot.send_animation.assert_not_awaited()
         await self.run_at(2027, 5, 10, 6, 0)
         notifications._sent.clear()  # bot qayta ishga tushdi
         await self.run_at(2027, 5, 10, 6, 1)
-        self.assertEqual(self.bot.send_message.await_count, 1)
+        self.assertEqual(self.bot.send_animation.await_count, 1)
 
     async def test_sent_late_if_bot_was_down(self):
         await self.add(date(1990, 5, 10))
         await self.run_at(2027, 5, 10, 9, 30)
-        self.assertEqual(self.bot.send_message.await_count, 1)
+        self.assertEqual(self.bot.send_animation.await_count, 1)
 
     async def test_failed_send_is_retried(self):
         await self.add(date(1990, 5, 10))
-        self.bot.send_message.side_effect = [OSError("tarmoq"), None]
+        self.bot.send_animation.side_effect = [OSError("tarmoq"), None]
         self.assertFalse(await self.run_at(2027, 5, 10, 6, 0))
         self.assertTrue(await self.run_at(2027, 5, 10, 6, 5))
-        self.assertEqual(self.bot.send_message.await_count, 2)
+        self.assertEqual(self.bot.send_animation.await_count, 2)
 
     async def test_leap_day_is_celebrated_every_year(self):
         await self.add(date(2000, 2, 29))
         await self.run_at(2027, 2, 28, 6, 0)
-        self.assertEqual(self.bot.send_message.await_count, 1)
+        self.assertEqual(self.bot.send_animation.await_count, 1)
         await self.run_at(2028, 2, 28, 6, 0)
-        self.assertEqual(self.bot.send_message.await_count, 1)
+        self.assertEqual(self.bot.send_animation.await_count, 1)
         await self.run_at(2028, 2, 29, 6, 0)
-        self.assertEqual(self.bot.send_message.await_count, 2)
+        self.assertEqual(self.bot.send_animation.await_count, 2)
 
     async def test_reminder_crosses_new_year(self):
         await self.add(date(1990, 1, 1))
@@ -62,6 +65,17 @@ class NotificationTests(TestCase):
         await self.run_at(2026, 12, 31, 20, 1)
         self.assertEqual(self.bot.send_message.await_count, 1)
         self.assertIn("ERTAGA", self.bot.send_message.await_args.kwargs["text"])
+
+    async def test_falls_back_to_text_without_animation(self):
+        await self.add(date(1990, 5, 10))
+        self.render.side_effect = RuntimeError("ffmpeg")
+        self.assertTrue(await self.run_at(2027, 5, 10, 6, 0))
+        self.bot.send_animation.assert_not_awaited()
+        self.assertIn("MUBORAK", self.bot.send_message.await_args_list[0].kwargs["text"])
+
+    def test_real_card_is_mp4(self):
+        from bot.services.card import render_card
+        self.assertEqual(render_card("Ali Valiyev", None, 7, 1)[4:8], b"ftyp")
 
     def test_text_is_safe_and_hides_relation(self):
         for birth_year in (1990, 2020):

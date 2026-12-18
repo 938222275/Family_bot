@@ -90,6 +90,28 @@ def confirm_add_admin():
 
 
 # ==================================================
+# USER ACCESS
+# ==================================================
+
+def access_button(user_id, full_name, active):
+    if active:
+        return InlineKeyboardButton(text=f"🚫 Bloklash: {full_name}", callback_data=f"user_block_{user_id}")
+    return InlineKeyboardButton(text=f"✅ Ruxsat: {full_name}", callback_data=f"user_allow_{user_id}")
+
+
+def access_keyboard(users):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[access_button(u["id"], u["full_name"], u["is_active"])] for u in users]
+    )
+
+
+def preview_button(birthday_id):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="🎬 Tabrikni ko‘rish", callback_data=f"preview_{birthday_id}")]]
+    )
+
+
+# ==================================================
 # BIRTHDAY ADMIN PANEL
 # ==================================================
 
@@ -163,9 +185,13 @@ def delete_buttons(birthdays):
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=f"🗑 {birthday['full_name']}",
+                    text=f"🎬 {birthday['full_name']}",
+                    callback_data=f"preview_{birthday['id']}",
+                ),
+                InlineKeyboardButton(
+                    text="🗑 O‘chirish",
                     callback_data=f"ask_delete_birthday_{birthday['id']}",
-                )
+                ),
             ]
             for birthday in birthdays
         ]

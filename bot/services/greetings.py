@@ -47,13 +47,18 @@ CHILD_WISHES = [
 ]
 
 
-def greeting_text(birthday, year):
+def child_age(birthday, year):
+    """Bolaning yoshi. Kattalar uchun None: ularning yoshini guruhda aytmaymiz."""
     age = year - birthday["birth_date"].year
-    is_child = 0 < age < 18
+    return age if 0 < age < 18 else None
+
+
+def greeting_text(birthday, year):
+    age = child_age(birthday, year)
+    is_child = age is not None
     wishes = CHILD_WISHES if is_child else ADULT_WISHES
     # Har yili va har bir odamga boshqa tilak tushadi
     wish = wishes[(birthday["id"] + year) % len(wishes)]
-    # Kattalarning yoshini guruhda oshkor qilmaymiz
     age_line = f"🎈 <b>{age} yosh</b> muborak!\n" if is_child else ""
 
     return (

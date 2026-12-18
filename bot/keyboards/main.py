@@ -16,6 +16,16 @@ MENU_BUTTONS = {
 }
 
 
+def congratulate_keyboard(birthday_id, year, count=0):
+    suffix = f"{birthday_id}_{year}"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=f"🎉 Men ham tabriklayman! ({count})", callback_data=f"congrats_{suffix}")],
+            [InlineKeyboardButton(text="💌 Kimlar tabrikladi?", callback_data=f"wholiked_{suffix}")],
+        ]
+    )
+
+
 # ==================================================
 # USER MENU
 # ==================================================

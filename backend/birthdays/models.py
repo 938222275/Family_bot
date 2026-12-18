@@ -12,3 +12,21 @@ class Birthday(models.Model):
 
     def __str__(self):
         return f"{self.full_name} - {self.birth_date}"
+
+
+class Congratulation(models.Model):
+    """Guruhdagi tabrik ostida "Tabriklayman" tugmasini bosgan odam."""
+
+    birthday = models.ForeignKey(Birthday, on_delete=models.CASCADE, related_name="congratulations")
+    year = models.PositiveIntegerField()
+    telegram_id = models.BigIntegerField()
+    full_name = models.CharField(max_length=150)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["birthday", "year", "telegram_id"], name="one_congratulation_per_year"),
+        ]
+
+    def __str__(self):
+        return f"{self.full_name} → {self.birthday.full_name} ({self.year})"

@@ -32,6 +32,26 @@ services:
         condition: service_healthy
     volumes:
       - ./backend/media:/app/backend/media
-                          
+
+  # Django admin. Faqat serverning o'zidan ochiladi, internetga chiqmaydi.
+  # Kompyuterdan: ssh -L 8000:localhost:8000 user@server -> http://localhost:8000/admin/
+  web:
+    build: .
+    container_name: family_bot_web
+    restart: unless-stopped
+    command: gunicorn --chdir backend --bind 0.0.0.0:8000 --workers 1 --threads 4 config.wsgi
+    env_file:
+      - .env
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./backend/media:/app/backend/media
+
 volumes:
   postgres_data:

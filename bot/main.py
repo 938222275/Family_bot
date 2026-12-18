@@ -38,6 +38,7 @@ django.setup()
 
 from django.core.files.base import ContentFile
 from aiogram import Bot, Dispatcher, F
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.filters.command import CommandObject
 from aiogram.types import (Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,)
@@ -45,12 +46,13 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import (State, StatesGroup,)
 from birthdays.models import Birthday
 from users.models import FamilyUser
-from bot.services.users import get_or_create_user
-from bot.services.birthday_notifications import birthday_notification_loop
-from bot.services.dates import celebrated_on, celebration_date, today_tashkent
+from bot.services.users import get_or_create_user, is_approved, set_user_access
+from bot.services.congratulations import add_congratulation, get_congratulators
+from bot.services.birthday_notifications import birthday_notification_loop, get_birthday, send_card
+from bot.services.dates import celebrated_on, celebration_date, today_tashkent, TASHKENT_TZ
 from bot.services.db import db_call
-from bot.keyboards.main import (MENU_BUTTONS, user_menu, admin_menu, super_admin_menu, group_menu,)
-from bot.keyboards.admin import (super_admin_panel, admin_panel, confirm_add_admin, birthday_admin_panel, cancel_birthday, confirm_delete_birthday, delete_buttons, relation_keyboard, skip_photo, RELATIONS,)
+from bot.keyboards.main import (MENU_BUTTONS, congratulate_keyboard, user_menu, admin_menu, super_admin_menu, group_menu,)
+from bot.keyboards.admin import (super_admin_panel, admin_panel, confirm_add_admin, birthday_admin_panel, cancel_birthday, confirm_delete_birthday, delete_buttons, relation_keyboard, skip_photo, access_button, access_keyboard, preview_button, RELATIONS,)
 
 # ==================================================
 # SETTINGS
@@ -61,6 +63,8 @@ if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN .env faylida topilmadi.")
 
 SUPER_ADMIN_ID = int(os.getenv( "SUPER_ADMIN_ID", "0",))
+
+GROUP_CHAT_ID = os.getenv("GROUP_CHAT_ID", "").strip()
 
 # @username bo'lsa ham ishlaydi
 BOT_USERNAME = (os.getenv("BOT_USERNAME") or "").lstrip("@").strip()
@@ -89,6 +93,57 @@ class AddBirthdayState(StatesGroup):
 # ==================================================
 # HELPERS
 # ==================================================
+
+NO_ACCESS = (
+    "⏳ <b>So‘rovingiz yuborildi.</b>\n\n"
+    "Bu oilaviy bot. Admin ruxsat bergach, sizga xabar keladi."
+)
+
+
+@dp.message.outer_middleware()
+@dp.callback_query.outer_middleware()
+async def check_access(handler, event, data):
+    # Bot ma'lumotlari faqat oila guruhida va ruxsat berilganlarga ochiq.
+    is_message = isinstance(event, Message)
+    message = event if is_message else event.message
+    if message and str(message.chat.id) == GROUP_CHAT_ID:
+        return await handler(event, data)
+    private = bool(message) and message.chat.type == "private"
+    if is_message and private and (event.text or "").split(" ")[0] == "/start":
+        return await handler(event, data)  # ruxsatni start_handler o'zi tekshiradi
+    if event.from_user and await is_approved(event.from_user.id):
+        return await handler(event, data)
+    if not is_message:
+        await event.answer("🔒 Ruxsat yo‘q.", show_alert=True)
+    elif private:
+        await event.answer("🔒 Botdan foydalanish uchun /start bosing va admin ruxsatini kuting.")
+
+
+async def is_group_member(telegram_id):
+    if not GROUP_CHAT_ID:
+        return False
+    try:
+        member = await bot.get_chat_member(int(GROUP_CHAT_ID), telegram_id)
+    except (TelegramAPIError, ValueError):
+        return False
+    return member.status in ("creator", "administrator", "member") or bool(getattr(member, "is_member", False))
+
+
+async def notify_new_user(user):
+    """Super adminga yangi odam haqida xabar beradi."""
+    status = "✅ Oila guruhi a’zosi, ruxsat avtomatik berildi." if user.is_active else "⏳ Ruxsatingizni kutmoqda."
+    try:
+        await bot.send_message(
+            SUPER_ADMIN_ID,
+            "🆕 <b>YANGI FOYDALANUVCHI</b>\n\n"
+            f"📝 <a href=\"tg://user?id={user.telegram_id}\">{escape(user.full_name)}</a>\n"
+            f"🆔 <code>{user.telegram_id}</code>\n\n{status}",
+            reply_markup=access_keyboard([{"id": user.id, "full_name": user.full_name, "is_active": user.is_active}]),
+            parse_mode="HTML",
+        )
+    except TelegramAPIError as e:
+        print(f"⚠️ Super adminga xabar yuborilmadi: {e}")
+
 
 @dp.message.outer_middleware()
 async def reset_state_on_menu(handler, event, data):
@@ -180,9 +235,10 @@ def remove_admin_by_id(user_id,):
 
 @db_call
 def get_all_users():
-    users = FamilyUser.objects.filter(is_active=True).order_by("id")
+    # Ruxsat kutayotgan va bloklanganlar birinchi chiqadi
+    users = FamilyUser.objects.order_by("is_active", "id")
     return list(
-        users.values("id", "full_name", "telegram_id", "phone", "role", "created_at",))
+        users.values("id", "full_name", "telegram_id", "phone", "role", "is_active", "created_at",))
 
 @db_call
 def get_admin_users():
@@ -292,8 +348,7 @@ def delete_birthday(birthday_id,):
 
 @dp.message(CommandStart())
 async def start_handler(message: Message, command: CommandObject,):
-    user = await get_or_create_user(telegram_id=message.from_user.id, full_name=message.from_user.full_name,)
-    safe_name = escape(user.full_name)
+    safe_name = escape(message.from_user.full_name)
 
     # ==================================================
     # GROUP
@@ -305,6 +360,19 @@ async def start_handler(message: Message, command: CommandObject,):
             f"<b>{safe_name}</b>!\n\n"
             "Kerakli bo‘limni tanlang:",
             reply_markup=group_menu(BOT_USERNAME), parse_mode="HTML",)
+        return
+
+    # ==================================================
+    # ACCESS
+    # ==================================================
+
+    telegram_id = message.from_user.id
+    approved = await is_approved(telegram_id) or await is_group_member(telegram_id)
+    user, created = await get_or_create_user(telegram_id, message.from_user.full_name, approved=approved)
+    if created and telegram_id != SUPER_ADMIN_ID:
+        await notify_new_user(user)
+    if not user.is_active:
+        await message.answer(NO_ACCESS, parse_mode="HTML",)
         return
 
     # ==================================================
@@ -409,6 +477,7 @@ async def users_callback(callback: CallbackQuery,):
         await callback.message.answer("👥 Hozircha foydalanuvchilar yo‘q.")
         await callback.answer()
         return
+    manage = await is_super_admin(callback.from_user.id)
     blocks = []
     for user in users:
         safe_full_name = escape(user["full_name"])
@@ -422,12 +491,53 @@ async def users_callback(callback: CallbackQuery,):
             f"🆔 <code>{user['telegram_id']}</code>\n"
             f"📝 {safe_full_name}\n"
             f"👤 {role_text}\n"
+            f"{'✅ Ruxsat bor' if user['is_active'] else '🔒 Ruxsat yo‘q'}\n"
+            f"🗓 {user['created_at'].astimezone(TASHKENT_TZ):%d.%m.%Y %H:%M}\n"
         )
         if user["phone"]:
             block += (f"📱 {escape(user['phone'])}\n")
         blocks.append(block + "\n")
     await answer_long(callback.message, "👥 <b>FOYDALANUVCHILAR</b>\n\n", blocks)
+    editable = [user for user in users if user["role"] != "SUPER_ADMIN"]
+    if manage:
+        for start in range(0, len(editable), 50):
+            await callback.message.answer(
+                "🔐 <b>Ruxsatlarni boshqarish</b>",
+                reply_markup=access_keyboard(editable[start:start + 50]), parse_mode="HTML",)
     await callback.answer()
+
+# ==================================================
+# USER ACCESS
+# ==================================================
+
+@dp.callback_query(F.data.regexp(r"^user_(allow|block)_\d+$"))
+async def user_access_callback(callback: CallbackQuery,):
+    if not await is_super_admin(callback.from_user.id):
+        await callback.answer("❌ Faqat SUPER ADMIN.", show_alert=True,)
+        return
+    _, action, user_id = callback.data.split("_")
+    allowed = action == "allow"
+    user = await set_user_access(int(user_id), allowed)
+    if not user:
+        await callback.answer("❌ Foydalanuvchi topilmadi.", show_alert=True,)
+        return
+    await callback.answer(f"{'✅ Ruxsat berildi' if allowed else '🚫 Bloklandi'}: {user.full_name}"[:200], show_alert=True,)
+
+    # Bosilgan tugmani teskarisiga almashtiramiz
+    markup = callback.message.reply_markup
+    for row in markup.inline_keyboard if markup else []:
+        for index, button in enumerate(row):
+            if button.callback_data == callback.data:
+                row[index] = access_button(user.id, user.full_name, allowed)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=markup)
+    except TelegramAPIError:
+        pass
+    if allowed:
+        try:
+            await bot.send_message(user.telegram_id, "🎉 Sizga ruxsat berildi! Boshlash uchun /start bosing.")
+        except TelegramAPIError:
+            pass
 
 # ==================================================
 # ADD ADMIN
@@ -741,7 +851,7 @@ async def save_birthday(message: Message, state: FSMContext, photo_data=None,):
         f"📅 Sana: <b>{birth_date.strftime('%d.%m.%Y')}</b>\n"
         f"👨‍👩‍👦 Sizga: <b>{escape(relation)}</b>\n"
         f"📷 Rasm: <b>{'saqlandi' if photo_data else 'yo‘q'}</b>\n"
-        f"🆔 ID: <code>{birthday_id}</code>", parse_mode="HTML",)
+        f"🆔 ID: <code>{birthday_id}</code>", reply_markup=preview_button(birthday_id), parse_mode="HTML",)
 
 @dp.message(AddBirthdayState.waiting_photo, F.photo,)
 async def birthday_photo(message: Message, state: FSMContext,):
@@ -799,6 +909,57 @@ async def birthday_list_callback(callback: CallbackQuery,):
                 f"👨‍👩‍👦 {escape(birthday['relation'] or 'Kiritilmagan')}\n\n")
         await callback.message.answer(text, reply_markup=delete_buttons(page), parse_mode="HTML",)
     await callback.answer()
+
+# ==================================================
+# PREVIEW GREETING
+# ==================================================
+
+@dp.callback_query(F.data.startswith("preview_"))
+async def preview_callback(callback: CallbackQuery,):
+    if not await is_admin_or_super_admin(callback.from_user.id):
+        await callback.answer("❌ Ruxsat yo‘q.", show_alert=True,)
+        return
+    birthday = await get_birthday(int(callback.data.split("_")[-1]))
+    if not birthday:
+        await callback.answer("❌ Tug‘ilgan kun topilmadi.", show_alert=True,)
+        return
+    await callback.answer("🎬 Tabrik tayyorlanmoqda...")
+    # Keyingi tug'ilgan kunda guruhga boradigan tabrikning aynan o'zi
+    today = today_tashkent()
+    year = today.year + (celebration_date(birthday["birth_date"], today.year) < today)
+    await send_card(bot, callback.message.chat.id, birthday, year)
+
+# ==================================================
+# CONGRATULATE (guruhdagi tabrik ostidagi tugmalar)
+# ==================================================
+
+@dp.callback_query(F.data.regexp(r"^congrats_\d+_\d+$"))
+async def congratulate_callback(callback: CallbackQuery,):
+    _, birthday_id, year = callback.data.split("_")
+    result = await add_congratulation(int(birthday_id), int(year), callback.from_user.id, callback.from_user.full_name)
+    if not result:
+        await callback.answer("❌ Tug‘ilgan kun topilmadi.", show_alert=True,)
+        return
+    created, count = result
+    if not created:
+        await callback.answer("❤️ Siz allaqachon tabriklagansiz!")
+        return
+    await callback.answer("🎉 Tabrigingiz qo‘shildi! Rahmat ❤️", show_alert=True,)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=congratulate_keyboard(birthday_id, year, count))
+    except TelegramAPIError as e:
+        print(f"⚠️ Tabriklar soni yangilanmadi: {e}")
+
+@dp.callback_query(F.data.regexp(r"^wholiked_\d+_\d+$"))
+async def congratulators_callback(callback: CallbackQuery,):
+    _, birthday_id, year = callback.data.split("_")
+    names = await get_congratulators(int(birthday_id), int(year))
+    if not names:
+        await callback.answer("Hali hech kim tabriklamadi. Birinchi bo‘ling! 🎉", show_alert=True,)
+        return
+    text = f"💌 Tabrikladi ({len(names)}):\n" + ", ".join(names)
+    # Telegram oynasiga 200 belgigacha sig'adi
+    await callback.answer(text if len(text) <= 200 else text[:199] + "…", show_alert=True,)
 
 # ==================================================
 # ASK DELETE BIRTHDAY
@@ -990,7 +1151,7 @@ async def upcoming_birthdays_handler(message: Message,):
 async def my_profile_handler(message: Message,):
 
     # Foydalanuvchi mavjud bo‘lmasa, avtomatik yaratiladi.
-    user = await get_or_create_user(telegram_id=message.from_user.id, full_name=message.from_user.full_name,)
+    user, _ = await get_or_create_user(message.from_user.id, message.from_user.full_name,)
     role_names = {
         "USER": "Oddiy foydalanuvchi",
         "ADMIN": "Admin",
